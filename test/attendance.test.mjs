@@ -66,36 +66,46 @@ test('manual attendance stays hidden until published, supports correction and re
 
   const scheduled = await request('/api/admin/schedule', {
     method: 'POST', cookie: admin,
-    body: { sectionId: assignment.sectionId, subject: assignment.subject, date: '2026-12-03' },
+    body: { assignmentId: assignment.id, date: '2026-12-03', period: 1 },
   });
   assert.equal(scheduled.status, 201);
   const sessionId = scheduled.data.id;
+  const initial = await request(`/api/sessions/${sessionId}`, { cookie: teacher });
 
   const draft = await request(`/api/sessions/${sessionId}`, {
     method: 'PUT', cookie: teacher,
-    body: { attendance: [{ studentId: studentProfile.id, status: 'present' }] },
+    body: { version: initial.data.version, marks: [{ studentId: studentProfile.id, status: 'present' }] },
   });
   assert.equal(draft.status, 200);
   const hidden = await request('/api/student', { cookie: student });
   assert.equal(hidden.status, 200);
-  assert.ok(!JSON.stringify(hidden.data).includes('2026-12-03'), 'draft date is not visible to a student');
+  assert.equal(hidden.data.overall.held, 0);
+  assert.equal(hidden.data.pending[0].date, '2026-12-03');
 
   const published = await request(`/api/sessions/${sessionId}`, {
-    method: 'PUT', cookie: teacher, body: { publish: true },
+    method: 'PUT', cookie: teacher, body: { version: draft.data.version, publish: true,
+      marks: roster.map(item => ({ studentId: item.id, status: 'present' })) },
   });
   assert.equal(published.status, 200);
   const visible = await request('/api/student', { cookie: student });
-  assert.ok(JSON.stringify(visible.data).includes('2026-12-03'), 'published session is visible');
+  assert.deepEqual(visible.data.overall, { attended: 1, held: 1, percent: 100 });
 
   const corrected = await request(`/api/sessions/${sessionId}`, {
     method: 'PUT', cookie: teacher,
-    body: { attendance: [{ studentId: studentProfile.id, status: 'absent' }] },
+    body: { version: published.data.version,
+      marks: published.data.marks.map(item => item.studentId === studentProfile.id ? { ...item, status: 'absent' } : item) },
   });
   assert.equal(corrected.status, 200);
   const detail = await request(`/api/sessions/${sessionId}`, { cookie: teacher });
   assert.equal(detail.status, 200);
   assert.ok(JSON.stringify(detail.data).includes('absent'), 'correction is persisted');
-  assert.ok(detail.data.stats || detail.data.statistics, 'session response includes attendance statistics');
+  assert.equal((await request('/api/student', { cookie: student })).data.overall.percent, 100);
+  const correction = await request(`/api/sessions/${sessionId}`, {
+    method: 'PUT', cookie: teacher, body: { version: corrected.data.version, publish: true, reason: 'Register check' },
+  });
+  assert.equal(correction.status, 200);
+  assert.equal(correction.data.history.length, 2);
+  assert.equal((await request('/api/student', { cookie: student })).data.missed[0].date, '2026-12-03');
 });
 
 test('duplicate schedule and attendance submissions are handled and CSV roster import is admin-only', async t => {
@@ -105,13 +115,13 @@ test('duplicate schedule and attendance submissions are handled and CSV roster i
   const setup = (await request('/api/admin/setup', { cookie: admin })).data;
   const section = setup.sections.find(item => item.name === 'Computer Science A');
 
-  const payload = { sectionId: section.id, subject: 'Data Structures', date: '2026-12-04' };
+  const payload = { assignmentId: setup.assignments[0].id, date: '2026-12-04', period: 1 };
   const first = await request('/api/admin/schedule', { method: 'POST', cookie: admin, body: payload });
   assert.equal(first.status, 201);
   const duplicate = await request('/api/admin/schedule', { method: 'POST', cookie: admin, body: payload });
-  assert.ok([200, 201, 409].includes(duplicate.status), 'duplicate schedule is safely rejected or returned idempotently');
+  assert.equal(duplicate.status, 409);
 
-  const roster = Buffer.from('rollNumber,name\n003,New Student\n').toString('base64');
+  const roster = Buffer.from('roll_number,name\n003,New Student\n').toString('base64');
   assert.equal((await request(`/api/admin/sections/${section.id}/roster`, {
     method: 'POST', cookie: teacher, body: { format: 'csv', contents: roster },
   })).status, 403);
