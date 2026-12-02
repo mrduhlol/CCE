@@ -12,7 +12,7 @@ const markLabels = { '': 'Unmarked', present: 'Present', absent: 'Absent', excus
 const cornerLabels = ['top left', 'top right', 'bottom right', 'bottom left'];
 
 function sessionCaption(session) {
-  return `${session.sectionName} · ${session.date} · Period ${session.period}`;
+  return `${session.sectionName}, ${session.date}, period ${session.period}`;
 }
 
 function photoUrl(value) {
@@ -204,7 +204,7 @@ export async function render({ root, api, h, notify }) {
           h('div', {},
             h('h2', {}, session.subject),
             h('p', {}, sessionCaption(session)),
-            h('p', { className: 'badge' }, states[session.state]),
+            h('p', { className: 'badge', 'data-state': session.state }, states[session.state]),
           ),
           open,
         );
@@ -231,7 +231,7 @@ export async function render({ root, api, h, notify }) {
     const attached = h('div', { className: 'teacher-attached-photo' });
     const reason = h('textarea', { rows: 2 });
     const reasonField = h('label', {}, 'Correction reason', reason);
-    const scanPanel = h('div', { className: 'teacher-scan' });
+    const scanPanel = h('details', { className: 'teacher-scan' });
     const back = button('Back to sessions', showSessions);
     const draft = button('Save draft', () => save(false));
     const publish = button('Publish attendance', () => save(true), { className: 'primary' });
@@ -241,7 +241,7 @@ export async function render({ root, api, h, notify }) {
 
     function updateProgress() {
       const remaining = session.roster.length - marks.size;
-      progress.textContent = `${marks.size} of ${session.roster.length} marked${flags.size ? ` · ${flags.size} to review` : ''}`;
+      progress.textContent = `${marks.size} of ${session.roster.length} marked${flags.size ? `, ${flags.size} to review` : ''}`;
       publish.disabled = saving || remaining > 0 || !session.roster.length || flags.size > 0 ||
         (hasPublication() && !reason.value.trim());
     }
@@ -267,6 +267,7 @@ export async function render({ root, api, h, notify }) {
 
     function updateDetails() {
       state.textContent = states[session.state];
+      state.dataset.state = session.state;
       reasonField.hidden = !hasPublication();
       publish.textContent = hasPublication() ? 'Publish correction' : 'Publish attendance';
       history.replaceChildren(h('h2', {}, 'Publication history'));
@@ -366,8 +367,8 @@ export async function render({ root, api, h, notify }) {
           }
         },
       });
-      scanPanel.append(
-        h('h3', {}, 'Photo-assisted entry'),
+      scanPanel.append(h('summary', {}, 'Scan a register photo'),
+        h('div', { className: 'scan-controls' },
         h('p', {}, 'Print this class register on A4 at actual size. Photograph all four corners and check the subject, date and period before scanning.'),
         h('label', {}, includeInstructions, ' Include instructions on the register'),
         button('Download register PDF', () => {
@@ -382,8 +383,7 @@ export async function render({ root, api, h, notify }) {
         }),
         h('label', {}, 'Register photo', file),
         status,
-        scanArea,
-      );
+        scanArea));
 
       function chooseCorners({ src, image }, request) {
         const { naturalWidth, naturalHeight } = image;
@@ -499,25 +499,27 @@ export async function render({ root, api, h, notify }) {
     }
 
     if (canScan && !cancelled) showScan();
-    if (!canScan && !cancelled && session.roster.length) {
-      scanPanel.append(h('p', {}, `Photo-assisted entry supports up to ${maxRows} students. Use manual entry for this roster.`));
-    }
     const rosterSection = h('section', { className: 'panel teacher-roster' },
       h('h2', {}, cancelled ? 'Attendance' : 'Attendance entry'),
       progress,
     );
     if (session.roster.length) {
-      rosterSection.append(h('div', { className: 'table-wrap' }, h('table', {},
+      rosterSection.append(h('div', { className: 'table-wrap', tabindex: '0', 'aria-label': 'Student attendance marks' }, h('table', {},
         h('thead', {}, h('tr', {}, ...['Roll number', 'Student', 'Mark'].map(label => h('th', { scope: 'col' }, label)))),
         tbody,
       )));
     } else {
       rosterSection.append(h('p', {}, 'This session has no students on its roster.'));
     }
-    fieldset.append(scanPanel, attached, rosterSection);
+    if (canScan && !cancelled) fieldset.append(scanPanel);
+    if (!canScan && !cancelled && session.roster.length) fieldset.append(h('p', { className: 'muted' },
+      `Register scanning supports up to ${maxRows} students. Enter attendance in the roster below.`));
+    fieldset.append(attached, rosterSection);
     if (!cancelled) fieldset.append(reasonField, h('div', { className: 'actions' }, draft, publish));
     updateDetails();
-    view.replaceChildren(back, h('h2', {}, session.subject), h('p', {}, sessionCaption(session)), state, fieldset, history);
+    const heading = h('h2', { tabindex: '-1' }, session.subject);
+    view.replaceChildren(back, heading, h('p', {}, sessionCaption(session)), state, fieldset, history);
+    heading.focus();
   }
 
   await showSessions();
