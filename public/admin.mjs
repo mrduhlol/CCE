@@ -66,8 +66,8 @@ export async function render(context) {
       h('table', {}, h('thead', {}, h('tr', {}, ['Class', 'Date', 'Period', 'Status', 'Action'].map(text => h('th', { scope: 'col' }, text)))),
         h('tbody', {}, visible.map(item => h('tr', {},
           h('th', { scope: 'row' }, item.subject, h('span', { className: 'table-secondary' }, item.sectionName)),
-          h('td', {}, item.date), h('td', {}, item.period),
-          h('td', {}, h('span', { className: 'badge', 'data-state': item.state }, states[item.state])),
+          h('td', { className: 'session-date' }, item.date), h('td', {}, item.period),
+          h('td', { className: 'session-state' }, h('span', { className: 'badge', 'data-state': item.state }, states[item.state])),
           h('td', {}, item.state === 'cancelled' ? '—' : h('details', {},
             h('summary', {}, 'Cancel class'),
             formWith('Confirm cancellation', [label('Reason', input('reason', { required: true, maxlength: 500 }))], async data => {
@@ -160,7 +160,7 @@ export async function render(context) {
   }); }, 'Excused date range saved.');
 
   const correctionRows = pending.map(item => h('details', { className: 'setup-group' },
-    h('summary', {}, `${item.studentName}, ${item.subject}, ${item.date}`),
+    h('summary', {}, `${item.studentName} (roll ${item.rollNumber}), ${item.subject}, ${item.date}, period ${item.period}`),
     h('p', {}, item.reason),
     formWith('Save decision', [
       label('Decision', chooser('decision', [h('option', { value: 'approved' }, 'Approve and mark present'),
