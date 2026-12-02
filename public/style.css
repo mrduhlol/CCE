@@ -272,7 +272,7 @@ details form { margin-block: .6rem .9rem; }
 .submission-counts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-block: 1px solid var(--strong-rule); font-variant-numeric: tabular-nums; }
 .submission-counts > div { padding: .6rem .5rem; }
 .submission-counts > div + div { border-inline-start: 1px solid var(--rule); }
-.submission-counts dt { font-size: .83rem; color: var(--muted); }
+.submission-counts dt { font-size: .83rem; color: var(--muted); font-variant-numeric: tabular-nums; }
 .submission-counts dd { font-size: 1.25rem; font-variant-numeric: tabular-nums; font-weight: 650; }
 .admin-overview .filters { margin-block: 1rem; }
 .admin-register th:first-child { min-inline-size: 7rem; }
