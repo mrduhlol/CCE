@@ -276,6 +276,9 @@ details form { margin-block: .6rem .9rem; }
 .submission-counts dd { font-size: 1.25rem; font-variant-numeric: tabular-nums; font-weight: 650; }
 .admin-overview .filters { margin-block: 1rem; }
 .admin-register th:first-child { min-inline-size: 7rem; }
+.admin-register .session-date,
+.admin-register .session-state { white-space: nowrap; }
+.admin-register .session-state .badge { overflow-wrap: normal; }
 .admin-register td:last-child { min-inline-size: 8rem; }
 .admin-register details form { min-inline-size: 8rem; }
 .admin-setup { background: var(--sheet); padding: 1rem; border-block-start: 2px solid var(--forest); }
