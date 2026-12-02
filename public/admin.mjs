@@ -1,0 +1,192 @@
+const states = {
+  awaiting_upload: 'Awaiting attendance',
+  in_review: 'In review',
+  published: 'Published',
+  cancelled: 'Cancelled',
+};
+
+function fileContents(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(',')[1]);
+    reader.onerror = () => reject(new Error('The roster file could not be read.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+export async function render(context) {
+  const { root, api, h, notify } = context;
+  const [setup, sessions, requests] = await Promise.all([
+    api('/api/admin/setup'), api('/api/sessions'), api('/api/corrections'),
+  ]);
+  const label = (text, control) => h('label', {}, text, control);
+  const input = (name, attrs = {}) => h('input', { name, ...attrs });
+  const optionList = (items, caption) => items.map(item => h('option', { value: item.id }, caption(item)));
+  const chooser = (name, options, placeholder) => h('select', { name, required: true },
+    h('option', { value: '' }, placeholder), options);
+  const sectionSelect = () => chooser('sectionId', optionList(setup.sections, section => section.name), 'Choose a section');
+  const pending = requests.filter(item => item.state === 'pending');
+  const statusFilter = h('select', { onchange: drawSessions },
+    h('option', { value: '' }, 'All statuses'),
+    Object.entries(states).map(([value, text]) => h('option', { value }, text)));
+  const sectionFilter = h('select', { onchange: drawSessions },
+    h('option', { value: '' }, 'All sections'), optionList(setup.sections, item => item.name));
+  const register = h('div', { className: 'admin-register' });
+
+  function formWith(labelText, controls, submit, success) {
+    const submitter = h('button', { type: 'submit', className: 'primary' }, labelText);
+    return h('form', { onsubmit: async event => {
+      event.preventDefault();
+      submitter.disabled = true;
+      try {
+        const message = await submit(new FormData(event.currentTarget));
+        await render(context);
+        notify(message || success);
+      } catch (error) {
+        notify(error.message, 'error');
+      } finally {
+        submitter.disabled = false;
+      }
+    } }, controls, submitter);
+  }
+
+  function action(path, body, method = 'POST') {
+    return api(path, { method, body });
+  }
+
+  function drawSessions() {
+    const visible = sessions.filter(item => (!statusFilter.value || statusFilter.value === item.state) &&
+      (!sectionFilter.value || Number(sectionFilter.value) === item.sectionId));
+    register.replaceChildren();
+    if (!visible.length) {
+      register.append(h('p', { className: 'muted' }, 'No classes match this selection.'));
+      return;
+    }
+    register.append(h('div', { className: 'table-wrap', tabindex: '0', 'aria-label': 'Scheduled classes' },
+      h('table', {}, h('thead', {}, h('tr', {}, ['Class', 'Date', 'Period', 'Status', 'Action'].map(text => h('th', { scope: 'col' }, text)))),
+        h('tbody', {}, visible.map(item => h('tr', {},
+          h('th', { scope: 'row' }, item.subject, h('span', { className: 'table-secondary' }, item.sectionName)),
+          h('td', {}, item.date), h('td', {}, item.period),
+          h('td', {}, h('span', { className: 'badge', 'data-state': item.state }, states[item.state])),
+          h('td', {}, item.state === 'cancelled' ? '—' : h('details', {},
+            h('summary', {}, 'Cancel class'),
+            formWith('Confirm cancellation', [label('Reason', input('reason', { required: true, maxlength: 500 }))], async data => {
+              const detail = await api(`/api/sessions/${item.id}`);
+              await action(`/api/sessions/${item.id}`, {
+                version: detail.version, reason: data.get('reason'),
+              }, 'DELETE');
+            }, 'Class cancelled.')))))))));
+  }
+
+  function selectStudent() {
+    const section = sectionSelect();
+    const student = chooser('studentId', [], 'Choose a section first');
+    student.disabled = true;
+    section.addEventListener('change', async () => {
+      const chosen = section.value;
+      student.disabled = true;
+      student.replaceChildren(h('option', { value: '' }, chosen ? 'Loading roster…' : 'Choose a section first'));
+      if (!chosen) return;
+      try {
+        const roster = await api(`/api/admin/sections/${chosen}/roster`);
+        if (section.value !== chosen) return;
+        student.replaceChildren(h('option', { value: '' }, roster.length ? 'Choose a student' : 'No students in this roster'),
+          ...optionList(roster, item => `${item.rollNumber} ${item.name}`));
+        student.disabled = false;
+      } catch (error) {
+        notify(error.message, 'error');
+      }
+    });
+    return [label('Section', section), label('Student', student)];
+  }
+
+  function setupGroup(title, form) {
+    return h('details', { className: 'setup-group' }, h('summary', {}, title), form);
+  }
+
+  const sectionForm = formWith('Create section', [label('Section name', input('name', { required: true, maxlength: 100 }))],
+    async data => { await action('/api/admin/sections', { name: data.get('name') }); }, 'Section created.');
+  const rosterForm = formWith('Import roster', [
+    label('Section', sectionSelect()),
+    label('Excel or CSV file', input('file', { type: 'file', required: true, accept: '.xlsx,.csv' })),
+    h('p', { className: 'muted' }, 'Use roll_number and name as the header row. Format roll numbers as text to preserve leading zeros.'),
+  ], async data => {
+    const file = data.get('file');
+    const format = file.name.toLowerCase().split('.').at(-1);
+    if (!['xlsx', 'csv'].includes(format) || file.size > 10 * 1024 * 1024) {
+      throw new Error('Choose an XLSX or CSV file up to 10 MB.');
+    }
+    const result = await action(`/api/admin/sections/${data.get('sectionId')}/roster`,
+      { format, contents: await fileContents(file) });
+    return `Imported ${result.length} roster ${result.length === 1 ? 'entry' : 'entries'}.`;
+  });
+  const loginFields = () => [
+    label('Username', input('username', { required: true, autocomplete: 'off', maxlength: 128 })),
+    label('Temporary password', input('password', { required: true, type: 'password', autocomplete: 'new-password', maxlength: 256 })),
+  ];
+  function accountForm(role) {
+    return formWith(`Create ${role} login`, [...(role === 'student' ? selectStudent() : []), ...loginFields()], async data => {
+      const body = { role, username: String(data.get('username')).trim(), password: data.get('password') };
+      if (role === 'student') Object.assign(body, { sectionId: Number(data.get('sectionId')), studentId: Number(data.get('studentId')) });
+      await action('/api/admin/accounts', body);
+    }, 'Portal login created.');
+  }
+  const assignmentForm = formWith('Assign teacher', [
+    label('Section', sectionSelect()),
+    label('Subject', input('subject', { required: true, maxlength: 100 })),
+    label('Teacher', chooser('teacherId', optionList(setup.teachers, item => item.username), 'Choose a teacher')),
+  ], async data => { await action('/api/admin/assignments', {
+    sectionId: Number(data.get('sectionId')), teacherId: Number(data.get('teacherId')), subject: data.get('subject'),
+  }); }, 'Teacher assigned.');
+  const scheduleForm = formWith('Schedule class', [
+    label('Teaching assignment', chooser('assignmentId', optionList(setup.assignments, item =>
+      `${item.subject}, ${item.sectionName} (${setup.teachers.find(teacher => teacher.id === item.teacherId)?.username ?? 'teacher'})`), 'Choose an assignment')),
+    label('Date', input('date', { type: 'date', required: true })),
+    label('Period', input('period', { required: true, maxlength: 32 })),
+  ], async data => { await action('/api/admin/schedule', {
+    assignmentId: Number(data.get('assignmentId')), date: data.get('date'), period: data.get('period'),
+  }); }, 'Class scheduled and roster captured.');
+  const cutoffForm = formWith('Save cutoff', [
+    label('Required attendance (%)', input('cutoff', { type: 'number', min: 0, max: 100, step: '0.01', value: setup.cutoff, required: true })),
+  ], async data => { await action('/api/admin/cutoff', { cutoff: Number(data.get('cutoff')) }); }, 'Attendance cutoff saved.');
+  const excuseForm = formWith('Approve date range', [
+    ...selectStudent(),
+    label('First date', input('firstDate', { type: 'date', required: true })),
+    label('Last date', input('lastDate', { type: 'date', required: true })),
+    label('Reason', input('reason', { required: true, maxlength: 500 })),
+  ], async data => { await action('/api/admin/excuses', {
+    studentId: Number(data.get('studentId')), firstDate: data.get('firstDate'),
+    lastDate: data.get('lastDate'), reason: data.get('reason'),
+  }); }, 'Excused date range saved.');
+
+  const correctionRows = pending.map(item => h('details', { className: 'setup-group' },
+    h('summary', {}, `${item.studentName}, ${item.subject}, ${item.date}`),
+    h('p', {}, item.reason),
+    formWith('Save decision', [
+      label('Decision', chooser('decision', [h('option', { value: 'approved' }, 'Approve and mark present'),
+        h('option', { value: 'declined' }, 'Decline')], 'Choose a decision')),
+      label('Decision reason', input('reason', { required: true, maxlength: 500 })),
+    ], async data => { await action(`/api/corrections/${item.id}`, {
+      decision: data.get('decision'), reason: data.get('reason'),
+    }, 'PUT'); }, 'Correction request resolved.')));
+  const countEntries = Object.entries(states).map(([state, title]) => h('div', {},
+    h('dt', {}, title), h('dd', {}, sessions.filter(item => item.state === state).length)));
+
+  root.replaceChildren(h('div', { className: 'admin-view' },
+    h('section', { className: 'admin-overview' }, h('h2', {}, 'Class submissions'),
+      h('dl', { className: 'submission-counts' }, countEntries),
+      h('div', { className: 'filters' }, label('Section', sectionFilter), label('Status', statusFilter)),
+      register),
+    h('section', { className: 'admin-setup' }, h('h2', {}, 'Register setup'),
+      setupGroup('Schedule a class', scheduleForm),
+      setupGroup('Import a roster', rosterForm),
+      setupGroup('Create a section', sectionForm),
+      setupGroup('Assign a teacher', assignmentForm),
+      setupGroup('Create a teacher login', accountForm('teacher')),
+      setupGroup('Create a student login', accountForm('student')),
+      setupGroup('Set the attendance cutoff', cutoffForm),
+      setupGroup('Approve an excused absence', excuseForm)),
+    h('section', { className: 'correction-inbox' }, h('h2', {}, 'Correction requests'),
+      correctionRows.length ? correctionRows : h('p', { className: 'muted' }, 'No pending correction requests.'))));
+  drawSessions();
+}
