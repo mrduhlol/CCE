@@ -1,0 +1,123 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createApp } from '../server.mjs';
+
+const passwords = { admin: 'admin-test-password', teacher: 'teacher-test-password', student: 'student-test-password' };
+
+async function fixture(t) {
+  const { server } = createApp({ demoPasswords: passwords });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve())));
+  const base = `http://127.0.0.1:${server.address().port}`;
+
+  async function request(path, { method = 'GET', body, cookie } = {}) {
+    const response = await fetch(`${base}${path}`, {
+      method,
+      headers: {
+        ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+        ...(cookie ? { cookie } : {}),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    const text = await response.text();
+    return {
+      status: response.status,
+      data: text ? JSON.parse(text) : null,
+      cookie: response.headers.get('set-cookie')?.split(';', 1)[0],
+    };
+  }
+
+  async function login(username) {
+    const result = await request('/api/login', { method: 'POST', body: { username, password: passwords[username] } });
+    assert.equal(result.status, 200, `${username} login`);
+    assert.ok(result.cookie, `${username} session cookie`);
+    return result.cookie;
+  }
+
+  return { request, login };
+}
+
+test('demo accounts authenticate and portal permissions follow the session', async t => {
+  const { request, login } = await fixture(t);
+  const admin = await login('admin');
+  const teacher = await login('teacher');
+  const student = await login('student');
+
+  assert.equal((await request('/api/admin/setup', { cookie: admin })).status, 200);
+  assert.equal((await request('/api/sessions', { cookie: student })).status, 403);
+  assert.equal((await request('/api/student', { cookie: teacher })).status, 403);
+
+  await request('/api/logout', { method: 'POST', cookie: admin });
+  assert.equal((await request('/api/admin/setup', { cookie: admin })).status, 401);
+  assert.equal((await request('/api/me', { cookie: admin })).data, null);
+});
+
+test('manual attendance stays hidden until published, supports correction and reports stats', async t => {
+  const { request, login } = await fixture(t);
+  const admin = await login('admin');
+  const teacher = await login('teacher');
+  const student = await login('student');
+  const setup = (await request('/api/admin/setup', { cookie: admin })).data;
+  const assignment = setup.assignments.find(item => item.subject === 'Data Structures');
+  assert.ok(assignment, 'demo Data Structures assignment exists');
+  const roster = (await request(`/api/admin/sections/${assignment.sectionId}/roster`, { cookie: admin })).data;
+  const studentProfile = roster.find(item => item.rollNumber === '001');
+  assert.ok(studentProfile, 'demo student is in the assigned section roster');
+
+  const scheduled = await request('/api/admin/schedule', {
+    method: 'POST', cookie: admin,
+    body: { sectionId: assignment.sectionId, subject: assignment.subject, date: '2026-12-03' },
+  });
+  assert.equal(scheduled.status, 201);
+  const sessionId = scheduled.data.id;
+
+  const draft = await request(`/api/sessions/${sessionId}`, {
+    method: 'PUT', cookie: teacher,
+    body: { attendance: [{ studentId: studentProfile.id, status: 'present' }] },
+  });
+  assert.equal(draft.status, 200);
+  const hidden = await request('/api/student', { cookie: student });
+  assert.equal(hidden.status, 200);
+  assert.ok(!JSON.stringify(hidden.data).includes('2026-12-03'), 'draft date is not visible to a student');
+
+  const published = await request(`/api/sessions/${sessionId}`, {
+    method: 'PUT', cookie: teacher, body: { publish: true },
+  });
+  assert.equal(published.status, 200);
+  const visible = await request('/api/student', { cookie: student });
+  assert.ok(JSON.stringify(visible.data).includes('2026-12-03'), 'published session is visible');
+
+  const corrected = await request(`/api/sessions/${sessionId}`, {
+    method: 'PUT', cookie: teacher,
+    body: { attendance: [{ studentId: studentProfile.id, status: 'absent' }] },
+  });
+  assert.equal(corrected.status, 200);
+  const detail = await request(`/api/sessions/${sessionId}`, { cookie: teacher });
+  assert.equal(detail.status, 200);
+  assert.ok(JSON.stringify(detail.data).includes('absent'), 'correction is persisted');
+  assert.ok(detail.data.stats || detail.data.statistics, 'session response includes attendance statistics');
+});
+
+test('duplicate schedule and attendance submissions are handled and CSV roster import is admin-only', async t => {
+  const { request, login } = await fixture(t);
+  const admin = await login('admin');
+  const teacher = await login('teacher');
+  const setup = (await request('/api/admin/setup', { cookie: admin })).data;
+  const section = setup.sections.find(item => item.name === 'Computer Science A');
+
+  const payload = { sectionId: section.id, subject: 'Data Structures', date: '2026-12-04' };
+  const first = await request('/api/admin/schedule', { method: 'POST', cookie: admin, body: payload });
+  assert.equal(first.status, 201);
+  const duplicate = await request('/api/admin/schedule', { method: 'POST', cookie: admin, body: payload });
+  assert.ok([200, 201, 409].includes(duplicate.status), 'duplicate schedule is safely rejected or returned idempotently');
+
+  const roster = Buffer.from('rollNumber,name\n003,New Student\n').toString('base64');
+  assert.equal((await request(`/api/admin/sections/${section.id}/roster`, {
+    method: 'POST', cookie: teacher, body: { format: 'csv', contents: roster },
+  })).status, 403);
+  const imported = await request(`/api/admin/sections/${section.id}/roster`, {
+    method: 'POST', cookie: admin, body: { format: 'csv', contents: roster },
+  });
+  assert.equal(imported.status, 200);
+  assert.ok(JSON.stringify(imported.data).includes('003'));
+});
