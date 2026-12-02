@@ -2,14 +2,15 @@ function sessionLabel(item) {
   return `${item.date} · Period ${item.period} · ${item.subject}`;
 }
 
-export async function render({ root, api, h, notify, user }) {
+export async function render({ root, api, h, notify }) {
   const announce = typeof notify === 'function' ? notify : () => {};
   try {
     const [data, requests] = await Promise.all([api('/api/student'), api('/api/corrections')]);
     const subjects = Array.isArray(data.subjects) ? data.subjects : [];
     const missed = Array.isArray(data.missed) ? data.missed : [];
     const pending = Array.isArray(data.pending) ? data.pending : [];
-    const options = [...new Set([...subjects, ...missed, ...pending].map(x => x.subject))];
+    const excused = Array.isArray(data.excused) ? data.excused : [];
+    const options = [...new Set([...subjects, ...missed, ...pending, ...excused].map(x => x.subject))];
     const requestList = h('ul', { className: 'record-list' });
     function showRequests() {
       requestList.replaceChildren(...(requests.length ? requests.map(item => h('li', {},
@@ -52,6 +53,9 @@ export async function render({ root, api, h, notify, user }) {
     const pendingList = h('ul', { 'data-list': 'pending' }, ...(pending.length
       ? pending.map(item => h('li', { 'data-subject': item.subject }, sessionLabel(item)))
       : [h('li', {}, 'No pending sessions.') ]));
+    const excusedList = h('ul', { 'data-list': 'excused' }, ...(excused.length
+      ? excused.map(item => h('li', { 'data-subject': item.subject }, sessionLabel(item)))
+      : [h('li', {}, 'No excused classes.')]));
 
     const page = h('div', { className: 'student-view' },
       h('section', { className: 'student-overview', 'aria-labelledby': 'overall-heading' },
@@ -74,7 +78,7 @@ export async function render({ root, api, h, notify, user }) {
           'aria-label': 'Filter sessions by subject',
           onchange: event => {
             const selected = event.target.value;
-            for (const list of [missedList, pendingList]) {
+            for (const list of [missedList, pendingList, excusedList]) {
               for (const row of list.children ?? []) {
                 row.hidden = Boolean(selected && row.hasAttribute('data-subject') && row.getAttribute('data-subject') !== selected);
               }
@@ -83,6 +87,7 @@ export async function render({ root, api, h, notify, user }) {
         }, h('option', { value: '' }, 'All subjects'), ...options.map(subject => h('option', { value: subject }, subject)))),
         h('h3', {}, 'Missed sessions'), missedList,
         h('h3', {}, 'Awaiting publication'), pendingList,
+        h('h3', {}, 'Excused classes'), excusedList,
         h('h3', {}, 'Correction requests'), requestList));
     showRequests();
     if (root?.replaceChildren) root.replaceChildren(page);
