@@ -1,0 +1,160 @@
+const landing = document.getElementById('landing');
+const workspace = document.getElementById('workspace');
+const title = document.getElementById('portal-title');
+const portal = document.getElementById('portal');
+const login = document.getElementById('login-form');
+const logout = document.getElementById('logout');
+const notice = document.getElementById('notice');
+
+const roles = {
+  admin: { title: 'Attendance by section', load: () => import('./admin.mjs') },
+  teacher: { title: 'Class register', load: () => import('./teacher.mjs') },
+  student: { title: 'My attendance', load: () => import('./student.mjs') },
+};
+
+let generation = 0;
+
+export function h(tag, attrs = {}, ...children) {
+  const element = document.createElement(tag);
+  for (const [name, value] of Object.entries(attrs ?? {})) {
+    if (name.startsWith('on') && typeof value === 'function') {
+      element.addEventListener(name.slice(2).toLowerCase(), value);
+    } else if (value !== null && value !== undefined && value !== false) {
+      element.setAttribute(name === 'className' ? 'class' : name === 'htmlFor' ? 'for' : name,
+        value === true ? '' : value);
+    }
+  }
+  for (const child of children.flat(Infinity)) {
+    if (child !== null && child !== undefined && child !== false) {
+      element.append(child instanceof Node ? child : String(child));
+    }
+  }
+  if (Object.hasOwn(attrs ?? {}, 'value')) element.value = attrs.value ?? '';
+  return element;
+}
+
+function notify(message = '', kind = 'status') {
+  notice.dataset.kind = kind;
+  notice.textContent = message;
+  notice.hidden = !message;
+}
+
+async function api(path, { method = 'GET', body } = {}) {
+  const hasBody = body !== undefined;
+  const response = await fetch(path, {
+    method,
+    cache: 'no-store',
+    ...(hasBody ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
+  });
+  const data = await response.json();
+  if (!response.ok) {
+    throw Object.assign(new Error(data?.error ?? 'The request could not be completed.'), { status: response.status });
+  }
+  return data;
+}
+
+async function show(user, { focus = false } = {}) {
+  const version = ++generation;
+  const role = user && roles[user.role];
+  landing.hidden = Boolean(role);
+  workspace.hidden = !role;
+  document.body.dataset.portal = role ? user.role : 'landing';
+  portal.replaceChildren();
+  if (!role) {
+    title.textContent = '';
+    if (focus) login.elements.username.focus();
+    return;
+  }
+
+  title.textContent = role.title;
+  title.tabIndex = -1;
+  const content = h('div', { className: `portal-content portal-${user.role}` });
+  portal.append(content);
+  content.textContent = 'Loading attendance…';
+  if (focus) title.focus();
+
+  const current = () => version === generation;
+  const guardedApi = async (...args) => {
+    if (!current()) throw new Error('This portal has been closed.');
+    try {
+      const result = await api(...args);
+      if (!current()) throw new Error('This portal has been closed.');
+      return result;
+    } catch (error) {
+      if (current() && error.status === 401) {
+        await show(null, { focus: true });
+        notify('Your session ended. Sign in again.', 'error');
+      }
+      throw error;
+    }
+  };
+
+  try {
+    const { render } = await role.load();
+    if (!current()) return;
+    content.replaceChildren();
+    await render({ root: content, api: guardedApi, h, user,
+      notify: (...args) => { if (current()) notify(...args); } });
+  } catch (error) {
+    if (current()) {
+      content.replaceChildren(h('button', { type: 'button', onclick: () => {
+        notify();
+        show(user);
+      } }, 'Try again'));
+      notify(error.message, 'error');
+    }
+  }
+}
+
+login.addEventListener('submit', async event => {
+  event.preventDefault();
+  const button = login.querySelector('[type="submit"]');
+  const form = new FormData(login);
+  button.disabled = true;
+  notify();
+  try {
+    const user = await api('/api/login', { method: 'POST', body: {
+      username: String(form.get('username')).trim(),
+      password: String(form.get('password')),
+    } });
+    login.reset();
+    await show(user, { focus: true });
+  } catch (error) {
+    notify(error.message, 'error');
+    login.elements.password.select();
+  } finally {
+    button.disabled = false;
+  }
+});
+
+logout.addEventListener('click', async () => {
+  logout.disabled = true;
+  try {
+    await api('/api/logout', { method: 'POST' });
+    notify();
+    await show(null, { focus: true });
+  } catch (error) {
+    notify(error.message, 'error');
+  } finally {
+    logout.disabled = false;
+  }
+});
+
+async function restore() {
+  try {
+    await show(await api('/api/me'));
+  } catch (error) {
+    notify(error.message, 'error');
+  }
+}
+
+window.addEventListener('pagehide', () => {
+  portal.replaceChildren();
+  workspace.hidden = true;
+  generation++;
+});
+window.addEventListener('pageshow', event => {
+  if (event.persisted) restore();
+});
+
+restore();
