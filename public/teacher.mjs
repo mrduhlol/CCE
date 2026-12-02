@@ -148,9 +148,25 @@ export async function render({ root, api, h, notify }) {
             const publication = detail.history.filter(entry => entry.action === 'publish').at(-1);
             const status = publication?.marks.find(mark => mark.studentId === request.studentId)?.status;
             evidence.replaceChildren(h('p', {}, status ? `Published mark: ${markLabels[status]}` : 'No published mark.'));
-            if (photoUrl(publication?.photo)) evidence.append(h('img', {
-              src: publication.photo, alt: 'Register photo from the published attendance record',
-            }));
+            if (photoUrl(publication?.photo)) {
+              const original = h('img', { src: publication.photo, alt: 'Register photo from the published attendance record' });
+              evidence.append(h('details', {}, h('summary', {}, 'View full register photo'), original));
+              if (publication.photo === detail.photo && detail.photoCorners) {
+                try {
+                  const image = await loadImage(publication.photo);
+                  const result = scanRegister(image, detail.photoCorners, detail.roster, { preview: true });
+                  const row = result.find(mark => mark.studentId === request.studentId);
+                  if (row) evidence.prepend(h('img', {
+                    src: cropMarks(h, await loadImage(result.previewDataUrl), row.boxes),
+                    alt: 'Present and absent boxes for this correction request',
+                  }));
+                } catch {
+                  evidence.querySelector('details').open = true;
+                }
+              } else {
+                evidence.querySelector('details').open = true;
+              }
+            }
           } catch (error) {
             report(error, 'The recorded mark could not be opened.');
           } finally {
@@ -177,7 +193,7 @@ export async function render({ root, api, h, notify }) {
           }
         } }, h('label', {}, 'Decision reason', reason), h('div', { className: 'actions' }, approve, decline));
         corrections.append(h('details', {},
-          h('summary', {}, `${request.studentName}, ${request.subject}, ${request.date}`),
+          h('summary', {}, `${request.studentName}, ${request.subject}, ${request.date}, period ${request.period}`),
           h('p', {}, `Roll ${request.rollNumber}, period ${request.period}`),
           h('p', {}, request.reason), open, evidence, form));
       }
@@ -218,6 +234,7 @@ export async function render({ root, api, h, notify }) {
   function showEditor(initial) {
     let session = initial;
     let photo = session.photo;
+    let photoCorners = session.photoCorners;
     let saving = false;
     const marks = new Map(session.marks.map(({ studentId, status }) => [studentId, status]));
     const flags = new Map((session.review ?? []).map(id => [id, { message: 'Review this mark against the attached photo.' }]));
@@ -302,11 +319,13 @@ export async function render({ root, api, h, notify }) {
         review: [...flags.keys()],
       };
       if (photo !== session.photo) body.photo = photo;
+      if (photoCorners !== session.photoCorners) body.photoCorners = photoCorners;
       if (publishing && reason.value.trim()) body.reason = reason.value.trim();
       saving = true;
       fieldset.disabled = back.disabled = true;
       try {
         session = await api(`/api/sessions/${session.id}`, { method: 'PUT', body });
+        photoCorners = session.photoCorners;
         if (publishing) reason.value = '';
         updateDetails();
         notify(publishing ? 'Attendance published.' : 'Draft saved.');
@@ -447,6 +466,7 @@ export async function render({ root, api, h, notify }) {
               updateRow(studentId);
             }
             photo = src;
+            photoCorners = corners.map(point => ({ ...point }));
             updateDetails();
             feedback.textContent = flags.size
               ? `Review ${flags.size} flagged ${flags.size === 1 ? 'row' : 'rows'} in the roster.`
@@ -520,6 +540,24 @@ export async function render({ root, api, h, notify }) {
     const heading = h('h2', { tabindex: '-1' }, session.subject);
     view.replaceChildren(back, heading, h('p', {}, sessionCaption(session)), state, fieldset, history);
     heading.focus();
+    if (canScan && photo && photoCorners) {
+      const savedPhoto = photo;
+      const savedCorners = photoCorners;
+      void (async () => {
+        try {
+          const image = await loadImage(savedPhoto);
+          const results = scanRegister(image, savedCorners, session.roster, { preview: true });
+          const rectified = await loadImage(results.previewDataUrl);
+          if (photo !== savedPhoto || photoCorners !== savedCorners) return;
+          for (const row of results) {
+            scans.set(row.studentId, cropMarks(h, rectified, row.boxes));
+            updateRow(row.studentId);
+          }
+        } catch {
+          // The original attachment remains available if this preview cannot be restored.
+        }
+      })();
+    }
   }
 
   await showSessions();
