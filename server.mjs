@@ -30,7 +30,7 @@ async function readJson(req, limit = 8 * 1024 * 1024) {
   }
   let size = 0;
   const chunks = [];
-  for await (const chunk of req) {
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
     if (size > limit) {
       req.resume();
@@ -128,7 +128,7 @@ export function createApp({ database = ':memory:', seedDemo = true, demoPassword
         if (!user) fail(401, 'The username or password is incorrect.');
         return json(res, user);
       }
-      const user = auth.current(req);
+      let user = auth.current(req);
       if (method === 'GET' && path === '/api/me') return json(res, user);
       if (method === 'POST' && path === '/api/logout') {
         auth.logout(req, res);
@@ -148,6 +148,8 @@ export function createApp({ database = ':memory:', seedDemo = true, demoPassword
         const id = Number(session[1]);
         if (method === 'GET') return json(res, attendance.detail(user, id));
         const body = await readJson(req);
+        user = auth.current(req);
+        requireRole(user, 'admin', 'teacher');
         if (method === 'DELETE') {
           requireRole(user, 'admin');
           return json(res, attendance.cancel(user, id, body));
@@ -165,6 +167,7 @@ export function createApp({ database = ':memory:', seedDemo = true, demoPassword
         if (method === 'GET' && roster) return json(res, attendance.roster(Number(roster[1])));
         if (method === 'POST') {
           const body = await readJson(req);
+          requireRole(auth.current(req), 'admin');
           switch (path) {
             case '/api/admin/sections': return json(res, attendance.addSection(body), 201);
             case '/api/admin/assignments': {
