@@ -158,3 +158,42 @@ test('photo drafts stay private, reject stale edits, and accept teacher correcti
   assert.equal(publication.data.photo, photo);
   assert.equal((await request('/api/student', { cookie: student })).data.overall.percent, 100);
 });
+
+test('student requests and date-range excuses update only the intended published marks', async t => {
+  const { request, login } = await fixture(t);
+  const admin = await login('admin');
+  const teacher = await login('teacher');
+  const student = await login('student');
+  const { assignments } = (await request('/api/admin/setup', { cookie: admin })).data;
+  async function publishAbsence(date) {
+    const scheduled = await request('/api/admin/schedule', { method: 'POST', cookie: admin,
+      body: { assignmentId: assignments[0].id, date, period: 1 } });
+    assert.equal(scheduled.status, 201);
+    const sessionId = scheduled.data.id;
+    const path = `/api/sessions/${sessionId}`;
+    const { data: current } = await request(path, { cookie: teacher });
+    const marks = current.roster.map(({ id: studentId }, index) => ({ studentId, status: index ? 'present' : 'absent' }));
+    assert.equal((await request(path, {
+      method: 'PUT', cookie: teacher, body: { version: current.version, publish: true, marks },
+    })).status, 200);
+    return { sessionId, studentId: current.roster[0].id };
+  }
+  const first = await publishAbsence('2026-12-10');
+  await publishAbsence('2026-12-11');
+  const body = { sessionId: first.sessionId, reason: 'Please check roll 001.' };
+  const filed = await request('/api/corrections', { method: 'POST', cookie: student, body });
+  assert.equal(filed.status, 201);
+  assert.equal((await request('/api/corrections', { method: 'POST', cookie: student, body })).status, 409);
+  const decision = { decision: 'approved', reason: 'Confirmed against register.' };
+  const route = `/api/corrections/${filed.data.id}`;
+  assert.equal((await request(route, { method: 'PUT', cookie: student, body: decision })).status, 403);
+  assert.equal((await request(route, { method: 'PUT', cookie: teacher, body: decision })).status, 200);
+  assert.equal((await request('/api/corrections', { cookie: student })).data[0].state, 'approved');
+  assert.deepEqual((await request('/api/student', { cookie: student })).data.overall, { attended: 1, held: 2, percent: 50 });
+  assert.equal((await request('/api/admin/excuses', { method: 'POST', cookie: admin,
+    body: { studentId: first.studentId, firstDate: '2026-12-11', lastDate: '2026-12-14', reason: 'Approved college event.' },
+  })).status, 201);
+  const { overall, missed } = (await request('/api/student', { cookie: student })).data;
+  assert.deepEqual(overall, { attended: 1, held: 1, percent: 100 });
+  assert.deepEqual(missed, []);
+});
