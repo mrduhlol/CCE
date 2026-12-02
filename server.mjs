@@ -158,6 +158,25 @@ export function createApp({ database = ':memory:', seedDemo = true, demoPassword
         requireRole(user, 'student');
         return json(res, attendance.studentAttendance(user.studentId));
       }
+      if (method === 'GET' && path === '/api/corrections') {
+        requireRole(user, 'student', 'teacher', 'admin');
+        return json(res, attendance.correctionRequests(user));
+      }
+      if (method === 'POST' && path === '/api/corrections') {
+        requireRole(user, 'student');
+        const body = await readJson(req, 16 * 1024);
+        user = auth.current(req);
+        requireRole(user, 'student');
+        return json(res, attendance.requestCorrection(user, body), 201);
+      }
+      const correction = path.match(/^\/api\/corrections\/(\d+)$/);
+      if (method === 'PUT' && correction) {
+        requireRole(user, 'admin', 'teacher');
+        const body = await readJson(req, 16 * 1024);
+        user = auth.current(req);
+        requireRole(user, 'admin', 'teacher');
+        return json(res, attendance.decideCorrection(user, Number(correction[1]), body));
+      }
       if (method === 'GET' && path === '/api/sessions') {
         requireRole(user, 'admin', 'teacher');
         return json(res, attendance.sessions(user));
@@ -196,6 +215,7 @@ export function createApp({ database = ':memory:', seedDemo = true, demoPassword
             }
             case '/api/admin/schedule': return json(res, attendance.schedule(body), 201);
             case '/api/admin/cutoff': return json(res, attendance.setCutoff(body.cutoff));
+            case '/api/admin/excuses': return json(res, attendance.addExcuseRange(auth.current(req), body), 201);
             case '/api/admin/accounts': {
               if (body.role === 'student' && (!Number.isInteger(body.sectionId) ||
                   !attendance.roster(body.sectionId).some(student => student.id === body.studentId))) {
