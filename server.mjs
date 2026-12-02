@@ -1,0 +1,221 @@
+import { createServer } from 'node:http';
+import { mkdirSync, readFileSync } from 'node:fs';
+import { resolve, dirname } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
+import { randomBytes } from 'node:crypto';
+import { createAuth } from './auth.mjs';
+import { createAttendance } from './attendance.mjs';
+import { parseRoster } from './roster.mjs';
+
+const assets = new Map([
+  ['/', ['index.html', 'text/html; charset=utf-8']],
+  ['/app.mjs', ['app.mjs', 'text/javascript; charset=utf-8']],
+  ['/scan.mjs', ['scan.mjs', 'text/javascript; charset=utf-8']],
+  ['/style.css', ['style.css', 'text/css; charset=utf-8']],
+]);
+
+function fail(status, message) {
+  throw Object.assign(new Error(message), { status });
+}
+
+function json(res, value, status = 200) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(value));
+}
+
+async function readJson(req, limit = 8 * 1024 * 1024) {
+  if (req.headers['content-type']?.split(';')[0] !== 'application/json') {
+    fail(415, 'Send the request as JSON.');
+  }
+  let size = 0;
+  const chunks = [];
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) {
+      req.resume();
+      fail(413, 'This upload is too large.');
+    }
+    chunks.push(chunk);
+  }
+  let body;
+  try {
+    body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch {
+    fail(400, 'The request contains invalid JSON.');
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) fail(400, 'Send a JSON object.');
+  return body;
+}
+
+function requireRole(user, ...roles) {
+  if (!user) fail(401, 'Sign in to continue.');
+  if (!roles.includes(user.role)) fail(403, 'This action requires a different portal.');
+}
+
+function validPhoto(photo) {
+  if (typeof photo !== 'string' || photo.length > 7_000_000 || !/^data:image\/(?:jpeg|png);base64,[A-Za-z0-9+/]+={0,2}$/.test(photo)) {
+    fail(400, 'Upload a JPEG or PNG up to 5 MB.');
+  }
+  const bytes = Buffer.from(photo.slice(photo.indexOf(',') + 1), 'base64');
+  const jpeg = photo.startsWith('data:image/jpeg') && bytes.subarray(0, 3).equals(Buffer.from([255, 216, 255]));
+  const png = photo.startsWith('data:image/png') && bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+  if (!(jpeg || png) || bytes.length > 5 * 1024 * 1024) fail(400, 'The photo is invalid or exceeds 5 MB.');
+  return photo;
+}
+
+function prepareDemo(db, auth, attendance, passwords) {
+  if (db.prepare('SELECT value FROM local_settings WHERE key = ?').get('demo-ready')) return false;
+
+  const section = attendance.sections().find(item => item.name === 'Computer Science A') ??
+    attendance.addSection({ name: 'Computer Science A' });
+  const profiles = attendance.importRoster(section.id, [
+    { rollNumber: '001', name: 'Demo Student' },
+    { rollNumber: '002', name: 'Demo Classmate' },
+  ]);
+  auth.ensureAccount({ username: 'admin', password: passwords.admin, role: 'admin' });
+  auth.ensureAccount({ username: 'teacher', password: passwords.teacher, role: 'teacher' });
+  auth.ensureAccount({ username: 'student', password: passwords.student, role: 'student',
+    studentId: profiles.find(profile => profile.rollNumber === '001').id });
+  const teacher = auth.listAccounts('teacher').find(account => account.username === 'teacher');
+  if (!attendance.assignments().some(item => item.sectionId === section.id && item.subject === 'Data Structures')) {
+    attendance.assignTeacher({ sectionId: section.id, subject: 'Data Structures', teacherId: teacher.id });
+  }
+  db.prepare('INSERT INTO local_settings VALUES (?, ?)').run('demo-ready', '1');
+  return true;
+}
+
+export function createApp({ database = ':memory:', seedDemo = true, demoPasswords } = {}) {
+  if (database !== ':memory:') mkdirSync(dirname(database), { recursive: true });
+  const db = new DatabaseSync(database);
+  db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;');
+  db.exec('CREATE TABLE IF NOT EXISTS local_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  const attendance = createAttendance(db);
+  const auth = createAuth(db);
+  const passwords = demoPasswords ?? Object.fromEntries(['admin', 'teacher', 'student'].map(role => [role, randomBytes(18).toString('base64url')]));
+  const credentials = seedDemo && prepareDemo(db, auth, attendance, passwords) ? passwords : null;
+
+  const server = createServer(async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data: blob:; frame-ancestors 'none'; style-src 'self'; base-uri 'none'; form-action 'self'");
+    try {
+      const host = req.headers.host;
+      if (!/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/.test(host ?? '')) fail(403, 'Open this pilot on localhost.');
+      if ((req.method !== 'GET' && req.method !== 'HEAD') &&
+          (req.headers['sec-fetch-site'] === 'cross-site' ||
+           (req.headers.origin && req.headers.origin !== `http://${host}`))) {
+        fail(403, 'Use this app to submit the request.');
+      }
+      const path = new URL(req.url, `http://${host}`).pathname;
+      const method = req.method;
+      if (method === 'GET' && assets.has(path)) {
+        const [file, type] = assets.get(path);
+        let data;
+        try {
+          data = readFileSync(new URL(`./public/${file}`, import.meta.url));
+        } catch (error) {
+          if (error.code === 'ENOENT') fail(404, 'This page is not available yet.');
+          throw error;
+        }
+        res.writeHead(200, { 'Content-Type': type });
+        return res.end(data);
+      }
+      if (!path.startsWith('/api/')) fail(404, 'Page not found.');
+      if (method === 'POST' && path === '/api/login') {
+        const user = await auth.login(req, res, await readJson(req, 4096));
+        if (!user) fail(401, 'The username or password is incorrect.');
+        return json(res, user);
+      }
+      const user = auth.current(req);
+      if (method === 'GET' && path === '/api/me') return json(res, user);
+      if (method === 'POST' && path === '/api/logout') {
+        auth.logout(req, res);
+        return json(res, null);
+      }
+      if (method === 'GET' && path === '/api/student') {
+        requireRole(user, 'student');
+        return json(res, attendance.studentAttendance(user.studentId));
+      }
+      if (method === 'GET' && path === '/api/sessions') {
+        requireRole(user, 'admin', 'teacher');
+        return json(res, attendance.sessions(user));
+      }
+      const session = path.match(/^\/api\/sessions\/(\d+)$/);
+      if (session && (method === 'GET' || method === 'PUT' || method === 'DELETE')) {
+        requireRole(user, 'admin', 'teacher');
+        const id = Number(session[1]);
+        if (method === 'GET') return json(res, attendance.detail(user, id));
+        const body = await readJson(req);
+        if (method === 'DELETE') {
+          requireRole(user, 'admin');
+          return json(res, attendance.cancel(user, id, body));
+        }
+        if ('photo' in body && body.photo !== null) body.photo = validPhoto(body.photo);
+        return json(res, attendance.save(user, id, body));
+      }
+      if (path.startsWith('/api/admin/')) {
+        requireRole(user, 'admin');
+        if (method === 'GET' && path === '/api/admin/setup') {
+          return json(res, { sections: attendance.sections(), assignments: attendance.assignments(),
+            teachers: auth.listAccounts('teacher'), cutoff: attendance.getCutoff() });
+        }
+        const roster = path.match(/^\/api\/admin\/sections\/(\d+)\/roster$/);
+        if (method === 'GET' && roster) return json(res, attendance.roster(Number(roster[1])));
+        if (method === 'POST') {
+          const body = await readJson(req);
+          switch (path) {
+            case '/api/admin/sections': return json(res, attendance.addSection(body), 201);
+            case '/api/admin/assignments': {
+              if (!auth.listAccounts('teacher').some(account => account.id === body.teacherId)) fail(400, 'Choose a teacher account.');
+              return json(res, attendance.assignTeacher(body), 201);
+            }
+            case '/api/admin/schedule': return json(res, attendance.schedule(body), 201);
+            case '/api/admin/cutoff': return json(res, attendance.setCutoff(body.cutoff));
+            case '/api/admin/accounts': {
+              if (body.role === 'student' && (!Number.isInteger(body.sectionId) ||
+                  !attendance.roster(body.sectionId).some(student => student.id === body.studentId))) {
+                fail(400, 'Choose a student from the roster.');
+              }
+              if (body.role !== 'student' && body.role !== 'teacher') fail(400, 'Choose teacher or student.');
+              return json(res, auth.createAccount(body), 201);
+            }
+            default:
+              if (roster) {
+                if (!['xlsx', 'csv'].includes(body.format) || typeof body.contents !== 'string') fail(400, 'Upload an Excel or CSV roster.');
+                let rows;
+                try {
+                  rows = parseRoster(Buffer.from(body.contents, 'base64'), body.format);
+                } catch (error) {
+                  fail(400, error.message);
+                }
+                return json(res, attendance.importRoster(Number(roster[1]), rows));
+              }
+          }
+        }
+      }
+      fail(404, 'Action not found.');
+    } catch (error) {
+      if (!error.status) console.error(error);
+      if (!res.headersSent && !res.destroyed) {
+        json(res, { error: error.status ? error.message : 'An unexpected error occurred.' }, error.status ?? 500);
+      }
+    }
+  });
+  server.on('close', () => db.close());
+  return { server, credentials };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const directory = fileURLToPath(new URL('./.cce-data/', import.meta.url));
+  const { server, credentials } = createApp({ database: resolve(directory, 'attendance.sqlite') });
+  const port = Number(process.env.PORT ?? 3000);
+  server.listen(port, '127.0.0.1', () => {
+    console.log(`CCE attendance is running at http://127.0.0.1:${server.address().port}`);
+    if (credentials) {
+      console.log('Local demo credentials (shown once):');
+      for (const [username, password] of Object.entries(credentials)) console.log(`  ${username}: ${password}`);
+    }
+  });
+}
