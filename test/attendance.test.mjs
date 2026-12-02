@@ -120,6 +120,15 @@ test('duplicate schedule and attendance submissions are handled and CSV roster i
   assert.equal(first.status, 201);
   const duplicate = await request('/api/admin/schedule', { method: 'POST', cookie: admin, body: payload });
   assert.equal(duplicate.status, 409);
+  const oldPath = `/api/sessions/${first.data.id}`;
+  const { data: oldSession } = await request(oldPath, { cookie: admin });
+  const cancel = await request(oldPath, { method: 'DELETE', cookie: admin,
+    body: { version: oldSession.version, reason: 'Replacement class required.' } });
+  assert.equal(cancel.status, 200);
+  const replacement = await request('/api/admin/schedule', { method: 'POST', cookie: admin, body: payload });
+  assert.equal(replacement.status, 201);
+  assert.notEqual(replacement.data.id, first.data.id);
+  assert.equal((await request(oldPath, { cookie: admin })).data.state, 'cancelled');
 
   const roster = Buffer.from('roll_number,name\n003,New Student\n').toString('base64');
   assert.equal((await request(`/api/admin/sections/${section.id}/roster`, {
@@ -145,8 +154,9 @@ test('photo drafts stay private, reject stale edits, and accept teacher correcti
   const { data: initial } = await request(path, { cookie: teacher });
   const photo = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRaoAAAAASUVORK5CYII=';
   const marks = initial.roster.map(({ id: studentId }) => ({ studentId, status: 'absent' }));
+  const photoCorners = [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }];
   const draft = await request(path, { method: 'PUT', cookie: teacher,
-    body: { version: initial.version, photo, marks, review: [marks[0].studentId] } });
+    body: { version: initial.version, photo, photoCorners, marks, review: [marks[0].studentId] } });
   assert.equal(draft.status, 200);
   assert.equal(draft.data.photo, photo);
   assert.equal((await request(path, { cookie: student })).status, 403);
@@ -154,6 +164,7 @@ test('photo drafts stay private, reject stale edits, and accept teacher correcti
   const reopened = await request(path, { cookie: teacher });
   assert.equal(reopened.data.marks[0].status, 'absent');
   assert.deepEqual(reopened.data.review, [marks[0].studentId]);
+  assert.deepEqual(reopened.data.photoCorners, photoCorners);
   assert.equal((await request(path, { method: 'PUT', cookie: teacher,
     body: { version: draft.data.version, publish: true },
   })).status, 409);
