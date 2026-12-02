@@ -1,5 +1,5 @@
 function sessionLabel(item) {
-  return `${item.date} · Period ${item.period} · ${item.subject}`;
+  return `${item.subject}, ${item.date}, period ${item.period}`;
 }
 
 export async function render({ root, api, h, notify }) {
@@ -11,6 +11,8 @@ export async function render({ root, api, h, notify }) {
     const pending = Array.isArray(data.pending) ? data.pending : [];
     const excused = Array.isArray(data.excused) ? data.excused : [];
     const options = [...new Set([...subjects, ...missed, ...pending, ...excused].map(x => x.subject))];
+    const filter = h('select', { id: 'record-subject' }, h('option', { value: '' }, 'All subjects'),
+      options.map(subject => h('option', { value: subject }, subject)));
     const requestList = h('ul', { className: 'record-list' });
     function showRequests() {
       requestList.replaceChildren(...(requests.length ? requests.map(item => h('li', {},
@@ -57,34 +59,39 @@ export async function render({ root, api, h, notify }) {
       ? excused.map(item => h('li', { 'data-subject': item.subject }, sessionLabel(item)))
       : [h('li', {}, 'No excused classes.')]));
 
+    filter.addEventListener('change', () => {
+      for (const list of [missedList, pendingList, excusedList]) {
+        list.querySelector('[data-filter-empty]')?.remove();
+        const rows = [...list.querySelectorAll('[data-subject]')];
+        for (const row of rows) row.hidden = Boolean(filter.value && row.dataset.subject !== filter.value);
+        if (rows.length && rows.every(row => row.hidden)) {
+          list.append(h('li', { 'data-filter-empty': '', className: 'muted' }, 'No classes for this subject.'));
+        }
+      }
+    });
+
     const page = h('div', { className: 'student-view' },
       h('section', { className: 'student-overview', 'aria-labelledby': 'overall-heading' },
         h('h2', { id: 'overall-heading' }, 'Overall attendance'),
         h('p', { className: 'attendance-total' }, data.overall.held ? `${data.overall.percent}%` : '—'),
-        h('p', {}, data.overall.held ? `${data.overall.attended} of ${data.overall.held} classes attended` : 'No counted classes yet.'),
+        h('p', {}, data.overall.held ? `${data.overall.attended} of ${data.overall.held} ${data.overall.held === 1 ? 'class' : 'classes'} attended` : 'No counted classes yet.'),
         h('p', {}, `Required cutoff: ${data.cutoff ?? 75}%`)),
       h('section', { 'aria-labelledby': 'subjects-heading' },
         h('h2', { id: 'subjects-heading' }, 'By subject'),
         subjects.length ? h('ul', { className: 'record-list' }, ...subjects.map(item => h('li', { className: 'subject-record' },
-          h('h3', {}, item.subject),
+          h('button', { type: 'button', className: 'subject-link', onclick: () => {
+            filter.value = item.subject;
+            filter.dispatchEvent(new Event('change'));
+            filter.focus();
+          } }, item.subject),
           h('p', { className: 'subject-percent' }, item.held ? `${item.percent}%` : '—'),
-          h('p', {}, `${item.attended} attended out of ${item.held} sessions`),
-          h('p', {}, `Cutoff: ${data.cutoff ?? 75}%`),
-          h('p', { className: 'badge' }, !item.held ? 'No counted classes' : item.percent < data.cutoff ? 'Below cutoff' : 'Meets cutoff'))))
+          h('p', {}, `${item.attended} of ${item.held} attended`),
+          h('p', { className: 'badge', 'data-state': item.held && item.percent < data.cutoff ? 'in_review' : 'neutral' },
+            !item.held ? 'No counted classes' : item.percent < data.cutoff ? 'Below cutoff' : 'Meets cutoff'))))
           : h('p', {}, 'No published attendance by subject yet.')),
       h('section', { 'aria-labelledby': 'records-heading' },
         h('h2', { id: 'records-heading' }, 'Session records'),
-        h('label', {}, 'Filter by subject ', h('select', {
-          'aria-label': 'Filter sessions by subject',
-          onchange: event => {
-            const selected = event.target.value;
-            for (const list of [missedList, pendingList, excusedList]) {
-              for (const row of list.children ?? []) {
-                row.hidden = Boolean(selected && row.hasAttribute('data-subject') && row.getAttribute('data-subject') !== selected);
-              }
-            }
-          },
-        }, h('option', { value: '' }, 'All subjects'), ...options.map(subject => h('option', { value: subject }, subject)))),
+        h('label', { htmlFor: 'record-subject' }, 'Filter by subject', filter),
         h('h3', {}, 'Missed sessions'), missedList,
         h('h3', {}, 'Awaiting publication'), pendingList,
         h('h3', {}, 'Excused classes'), excusedList,
