@@ -131,3 +131,30 @@ test('duplicate schedule and attendance submissions are handled and CSV roster i
   assert.equal(imported.status, 200);
   assert.ok(JSON.stringify(imported.data).includes('003'));
 });
+
+test('photo drafts stay private, reject stale edits, and accept teacher corrections before publishing', async t => {
+  const { request, login } = await fixture(t);
+  const admin = await login('admin');
+  const teacher = await login('teacher');
+  const student = await login('student');
+  const { assignments } = (await request('/api/admin/setup', { cookie: admin })).data;
+  const { data: { id } } = await request('/api/admin/schedule', {
+    method: 'POST', cookie: admin, body: { assignmentId: assignments[0].id, date: '2026-12-05', period: 2 },
+  });
+  const path = `/api/sessions/${id}`;
+  const { data: initial } = await request(path, { cookie: teacher });
+  const photo = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRaoAAAAASUVORK5CYII=';
+  const marks = initial.roster.map(({ id: studentId }) => ({ studentId, status: 'absent' }));
+  const draft = await request(path, { method: 'PUT', cookie: teacher, body: { version: initial.version, photo, marks } });
+  assert.equal(draft.status, 200);
+  assert.equal(draft.data.photo, photo);
+  assert.equal((await request(path, { cookie: student })).status, 403);
+  assert.equal((await request(path, { method: 'PUT', cookie: teacher, body: { version: initial.version, marks } })).status, 409);
+  marks[0].status = 'present';
+  const publication = await request(path, { method: 'PUT', cookie: teacher, body: {
+    version: draft.data.version, marks, publish: true,
+  } });
+  assert.equal(publication.status, 200);
+  assert.equal(publication.data.photo, photo);
+  assert.equal((await request('/api/student', { cookie: student })).data.overall.percent, 100);
+});
