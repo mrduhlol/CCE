@@ -58,6 +58,7 @@ async function show(user, { focus = false } = {}) {
   const role = user && roles[user.role];
   landing.hidden = Boolean(role);
   workspace.hidden = !role;
+  logout.hidden = !role;
   document.body.dataset.portal = role ? user.role : 'landing';
   portal.replaceChildren();
   if (!role) {
@@ -141,8 +142,10 @@ logout.addEventListener('click', async () => {
 });
 
 async function restore() {
+  const version = generation;
   try {
-    await show(await api('/api/me'));
+    const user = await api('/api/me');
+    if (version === generation) await show(user);
   } catch (error) {
     notify(error.message, 'error');
   }
@@ -151,6 +154,7 @@ async function restore() {
 window.addEventListener('pagehide', () => {
   portal.replaceChildren();
   workspace.hidden = true;
+  logout.hidden = true;
   generation++;
 });
 window.addEventListener('pageshow', event => {
