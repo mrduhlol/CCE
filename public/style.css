@@ -40,6 +40,7 @@ img, canvas { max-inline-size: 100%; block-size: auto; }
 
 h1, h2, h3, p, ul, dl, dd { margin: 0; }
 h1, h2, h3 { min-width: 0; overflow-wrap: break-word; line-height: 1.14; }
+h1, h2 { text-wrap: balance; }
 h1 { font-size: 2.6rem; font-weight: 630; letter-spacing: -.035em; }
 h2 { font-size: 1.38rem; font-weight: 650; letter-spacing: -.018em; }
 h3 { font-size: 1.06rem; font-weight: 650; }
@@ -210,11 +211,20 @@ details form { margin-block: .6rem .9rem; }
 .student-view li { padding: .65rem .15rem; border-block-end: 1px solid var(--rule); }
 .student-view .subject-record {
   display: grid;
-  grid-template-columns: minmax(10rem, 1.25fr) max-content minmax(10rem, 1fr) auto;
+  grid-template-columns: minmax(10rem, 1.25fr) 5rem minmax(8rem, .65fr) minmax(8rem, .65fr);
   gap: .65rem 1rem;
   align-items: center;
 }
-.subject-record h3 { margin: 0; }
+.subject-link {
+  justify-self: start;
+  min-block-size: 2.25rem;
+  padding: .15rem .05rem;
+  border: 0;
+  background: transparent;
+  text-align: start;
+  text-decoration: underline;
+  text-underline-offset: .2em;
+}
 .subject-percent { font-size: 1.22rem; font-variant-numeric: tabular-nums; font-weight: 660; }
 .student-view [data-list="missed"] details { margin-block-start: .2rem; }
 .student-view [data-list="missed"] form { max-inline-size: 32rem; }
@@ -236,12 +246,10 @@ details form { margin-block: .6rem .9rem; }
 .teacher-session p + p { margin-block-start: .35rem; }
 .teacher-editor-fields { display: grid; gap: 1.3rem; }
 .teacher-scan {
-  display: grid;
-  justify-items: start;
-  gap: .65rem;
   border-block: 1px solid var(--rule);
-  padding-block: .8rem;
+  padding-block: .3rem;
 }
+.scan-controls { display: grid; justify-items: start; gap: .65rem; padding-block: .5rem .8rem; }
 .teacher-scan:empty, .teacher-attached-photo:empty { display: none; }
 .teacher-scan h3 { margin: 0; }
 .teacher-scan input[type="file"], .teacher-editor-fields > label { max-inline-size: 32rem; }
@@ -261,7 +269,7 @@ details form { margin-block: .6rem .9rem; }
   align-items: start;
 }
 .admin-view > .correction-inbox { grid-column: 1 / -1; }
-.submission-counts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-block: 1px solid var(--strong-rule); }
+.submission-counts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-block: 1px solid var(--strong-rule); font-variant-numeric: tabular-nums; }
 .submission-counts > div { padding: .6rem .5rem; }
 .submission-counts > div + div { border-inline-start: 1px solid var(--rule); }
 .submission-counts dt { font-size: .83rem; color: var(--muted); }
