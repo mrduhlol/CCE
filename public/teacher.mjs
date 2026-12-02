@@ -220,7 +220,8 @@ export async function render({ root, api, h, notify }) {
     let photo = session.photo;
     let saving = false;
     const marks = new Map(session.marks.map(({ studentId, status }) => [studentId, status]));
-    const flags = new Map();
+    const flags = new Map((session.review ?? []).map(id => [id, { message: 'Review this mark against the attached photo.' }]));
+    const scans = new Map();
     const hasPublication = () => session.history.some(entry => entry.action === 'publish');
     const cancelled = session.state === 'cancelled';
     const state = h('p', { className: 'badge' }, states[session.state]);
@@ -250,9 +251,13 @@ export async function render({ root, api, h, notify }) {
       const flag = flags.get(studentId);
       select.value = marks.get(studentId) ?? '';
       review.replaceChildren();
+      const scan = scans.get(studentId);
+      if (scan) {
+        review.append(h('details', { open: Boolean(flag) }, h('summary', {}, 'View marks from photo'),
+          h('img', { src: scan, alt: 'Present and absent boxes from the photo' })));
+      }
       if (!flag) return;
       review.append(h('p', {}, flag.message));
-      if (flag.src) review.append(h('img', { src: flag.src, alt: 'Present and absent boxes from the photo' }));
       if (select.value) review.append(button('Confirm mark', () => {
         flags.delete(studentId);
         updateRow(studentId);
@@ -292,8 +297,8 @@ export async function render({ root, api, h, notify }) {
       const body = {
         version: session.version,
         publish: publishing,
-        marks: Array.from(marks, ([studentId, status]) => ({ studentId, status }))
-          .filter(({ studentId }) => !flags.has(studentId)),
+        marks: Array.from(marks, ([studentId, status]) => ({ studentId, status })),
+        review: [...flags.keys()],
       };
       if (photo !== session.photo) body.photo = photo;
       if (publishing && reason.value.trim()) body.reason = reason.value.trim();
@@ -363,7 +368,7 @@ export async function render({ root, api, h, notify }) {
       });
       scanPanel.append(
         h('h3', {}, 'Photo-assisted entry'),
-        h('p', {}, 'Print the register on A4 at actual size. Photograph the whole sheet, including all four corners.'),
+        h('p', {}, 'Print this class register on A4 at actual size. Photograph all four corners and check the subject, date and period before scanning.'),
         h('label', {}, includeInstructions, ' Include instructions on the register'),
         button('Download register PDF', () => {
           try {
@@ -430,10 +435,10 @@ export async function render({ root, api, h, notify }) {
             }
             for (const { studentId, status, flagged, boxes } of result) {
               const current = marks.get(studentId);
+              scans.set(studentId, cropMarks(h, rectified, boxes));
               if (flagged || (current && current !== status)) {
                 flags.set(studentId, {
                   message: flagged ? 'Check the photo and choose a mark.' : `Photo suggests ${markLabels[status].toLowerCase()}.`,
-                  src: cropMarks(h, rectified, boxes),
                 });
               } else {
                 if (!current) marks.set(studentId, status);
