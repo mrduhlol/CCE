@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#202a26">
+  <title>CCE Attendance</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.mjs"></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="site-header-inner">
+      <a class="wordmark" href="/" aria-label="CCE Attendance home"><span class="wordmark-mark" aria-hidden="true"></span>CCE Attendance</a>
+      <button id="logout" type="button" hidden>Sign out</button>
+    </div>
+  </header>
+  <main class="site-main">
+    <p id="notice" class="notice" role="status" aria-live="polite" hidden></p>
+    <section id="landing" aria-labelledby="landing-title">
+      <div class="landing-copy">
+        <h1 id="landing-title">The class register.</h1>
+        <p class="landing-intro">Record each class and see where you stand.</p>
+        <dl class="landing-register">
+          <div><dt>Students</dt><dd>See attendance and missed classes.</dd></div>
+          <div><dt>Teachers</dt><dd>Scan a register or mark attendance by hand.</dd></div>
+          <div><dt>Administrators</dt><dd>Manage class rosters and submissions.</dd></div>
+        </dl>
+      </div>
+      <section class="login-panel" aria-labelledby="sign-in-title">
+        <h2 id="sign-in-title">Sign in</h2>
+        <form id="login-form" method="post" action="/api/login">
+          <label for="username">Username</label>
+          <input id="username" name="username" autocomplete="username" required>
+          <label for="password">Password</label>
+          <input id="password" name="password" type="password" autocomplete="current-password" required>
+          <button type="submit" class="primary">Sign in</button>
+        </form>
+        <noscript>This app needs JavaScript to sign in and open your portal.</noscript>
+      </section>
+    </section>
+    <section id="workspace" aria-labelledby="portal-title" hidden>
+      <div class="workspace-heading">
+        <h1 id="portal-title"></h1>
+      </div>
+      <div id="portal"></div>
+    </section>
+  </main>
+</body>
+</html>
