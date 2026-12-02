@@ -1,0 +1,26 @@
+# CCE Attendance
+
+Local attendance pilot with student, teacher, and administrator portals. It runs with Node.js 24 or newer and stores data in SQLite. No cloud account or package installation is required.
+
+## Start the pilot
+
+1. Run `node server.mjs` in this directory.
+2. Open `http://127.0.0.1:3000`.
+3. Open `.cce-data/demo-logins.json` to find the generated passwords for `admin`, `teacher`, and `student`.
+
+The database and demo passwords are local files ignored by Git. Use the demo accounts with sample data for this pilot. The server binds to the loopback address. Browser cookies are scoped by hostname, so use a separate browser profile if you also visit untrusted services on the same loopback hostname.
+
+## Try an attendance session
+
+1. Sign in as `admin`. Schedule the seeded Data Structures assignment for a date and period. To try another roster, upload an Excel `.xlsx` or CSV file whose first row has `roll_number` and `name` headers. Format roll numbers as text in Excel to keep leading zeros.
+2. Sign in as `teacher`. Open the scheduled session and enter attendance manually, or use a photo of the register printed from that session. Review the scan and edit any mark before publishing. A draft does not affect student totals.
+3. Sign in as `student`. Check the overall and subject counts, and look for missed or pending periods. The seeded student is roll number `001`.
+4. To correct a published mark, return to the teacher portal, change the mark, and publish the correction with a reason.
+
+The local photo scanner expects the app's printed register layout with the original row order. It reads one 42-row page at a time. Use manual entry if the sheet is unreadable or uses a different layout.
+
+## Run the API tests
+
+```powershell
+node --test
+```
