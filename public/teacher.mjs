@@ -131,9 +131,56 @@ export async function render({ root, api, h, notify }) {
   async function showSessions() {
     const loading = h('p', { role: 'status' }, 'Loading sessions…');
     const list = h('div', { className: 'teacher-sessions' }, loading);
-    view.replaceChildren(h('h1', {}, 'Teaching sessions'), list);
+    const corrections = h('section', { className: 'panel correction-inbox' });
+    view.replaceChildren(h('h2', {}, 'Teaching sessions'), list, corrections);
     try {
-      const sessions = await api('/api/sessions');
+      const [sessions, requests] = await Promise.all([api('/api/sessions'), api('/api/corrections')]);
+      const pending = requests.filter(request => request.state === 'pending');
+      corrections.append(h('h2', {}, 'Correction requests'));
+      if (!pending.length) corrections.append(h('p', {}, 'No correction requests to check.'));
+      for (const request of pending) {
+        const reason = h('textarea', { required: true, rows: 2, maxlength: 750 });
+        const evidence = h('div');
+        const open = button('View recorded mark', async () => {
+          open.disabled = true;
+          try {
+            const detail = await api(`/api/sessions/${request.sessionId}`);
+            const publication = detail.history.filter(entry => entry.action === 'publish').at(-1);
+            const status = publication?.marks.find(mark => mark.studentId === request.studentId)?.status;
+            evidence.replaceChildren(h('p', {}, status ? `Published mark: ${markLabels[status]}` : 'No published mark.'));
+            if (photoUrl(publication?.photo)) evidence.append(h('img', {
+              src: publication.photo, alt: 'Register photo from the published attendance record',
+            }));
+          } catch (error) {
+            report(error, 'The recorded mark could not be opened.');
+          } finally {
+            open.disabled = false;
+          }
+        });
+        const approve = h('button', { type: 'submit', value: 'approved' }, 'Approve and mark present');
+        const decline = h('button', { type: 'submit', value: 'declined' }, 'Decline');
+        const form = h('form', { onsubmit: async event => {
+          event.preventDefault();
+          const decision = event.submitter?.value;
+          if (!decision) return;
+          approve.disabled = decline.disabled = true;
+          try {
+            await api(`/api/corrections/${request.id}`, {
+              method: 'PUT', body: { decision, reason: reason.value },
+            });
+            notify(decision === 'approved' ? 'Attendance corrected.' : 'Correction request declined.');
+            await showSessions();
+          } catch (error) {
+            report(error, 'The request could not be resolved.');
+          } finally {
+            approve.disabled = decline.disabled = false;
+          }
+        } }, h('label', {}, 'Decision reason', reason), h('div', { className: 'actions' }, approve, decline));
+        corrections.append(h('details', {},
+          h('summary', {}, `${request.studentName}, ${request.subject}, ${request.date}`),
+          h('p', {}, `Roll ${request.rollNumber}, period ${request.period}`),
+          h('p', {}, request.reason), open, evidence, form));
+      }
       if (!sessions.length) {
         list.replaceChildren(h('p', {}, 'No sessions have been assigned to you.'));
         return;
@@ -465,7 +512,7 @@ export async function render({ root, api, h, notify }) {
     fieldset.append(scanPanel, attached, rosterSection);
     if (!cancelled) fieldset.append(reasonField, h('div', { className: 'actions' }, draft, publish));
     updateDetails();
-    view.replaceChildren(back, h('h1', {}, session.subject), h('p', {}, sessionCaption(session)), state, fieldset, history);
+    view.replaceChildren(back, h('h2', {}, session.subject), h('p', {}, sessionCaption(session)), state, fieldset, history);
   }
 
   await showSessions();
