@@ -220,3 +220,46 @@ test('student requests and date-range excuses update only the intended published
   assert.deepEqual(missed, []);
   assert.equal(excused[0].sessionId, second.sessionId);
 });
+
+test('additional teacher and student logins remain scoped to their records', async t => {
+  const { request, login } = await fixture(t);
+  const admin = await login('admin');
+  const teacher = await login('teacher');
+  const student = await login('student');
+  const { assignments } = (await request('/api/admin/setup', { cookie: admin })).data;
+  const { data: roster } = await request(`/api/admin/sections/${assignments[0].sectionId}/roster`, { cookie: admin });
+  async function createLogin(username, role, scope = {}) {
+    const password = 'temporary-test-password';
+    assert.equal((await request('/api/admin/accounts', {
+      method: 'POST', cookie: admin, body: { username, password, role, ...scope },
+    })).status, 201);
+    const result = await request('/api/login', { method: 'POST', body: { username, password } });
+    assert.equal(result.status, 200);
+    return result.cookie;
+  }
+  const secondTeacher = await createLogin('second-teacher', 'teacher');
+  const secondStudent = await createLogin('second-student', 'student', {
+    sectionId: assignments[0].sectionId, studentId: roster[1].id,
+  });
+  const { data: session } = await request('/api/admin/schedule', {
+    method: 'POST', cookie: admin, body: { assignmentId: assignments[0].id, date: '2026-12-13', period: 1 },
+  });
+  const path = `/api/sessions/${session.id}`;
+  const { data: detail } = await request(path, { cookie: teacher });
+  const marks = roster.map(({ id: studentId }, index) => ({ studentId, status: index ? 'present' : 'absent' }));
+  const update = { version: detail.version, marks, publish: true };
+  assert.deepEqual((await request('/api/sessions', { cookie: secondTeacher })).data, []);
+  assert.equal((await request(path, { cookie: secondTeacher })).status, 403);
+  assert.equal((await request(path, { method: 'PUT', cookie: secondTeacher, body: update })).status, 403);
+  assert.equal((await request(path, { method: 'PUT', cookie: teacher, body: update })).status, 200);
+  assert.equal((await request('/api/student', { cookie: student })).data.overall.percent, 0);
+  assert.equal((await request('/api/student', { cookie: secondStudent })).data.overall.percent, 100);
+  const correction = await request('/api/corrections', { method: 'POST', cookie: student,
+    body: { sessionId: session.id, reason: 'Please check the register.' } });
+  assert.equal(correction.status, 201);
+  assert.deepEqual((await request('/api/corrections', { cookie: secondStudent })).data, []);
+  assert.deepEqual((await request('/api/corrections', { cookie: secondTeacher })).data, []);
+  assert.equal((await request(`/api/corrections/${correction.data.id}`, {
+    method: 'PUT', cookie: secondTeacher, body: { decision: 'approved', reason: 'Test scope.' },
+  })).status, 403);
+});
