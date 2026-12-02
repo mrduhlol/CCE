@@ -245,7 +245,8 @@ export async function render({ root, api, h, notify }) {
       const body = {
         version: session.version,
         publish: publishing,
-        marks: Array.from(marks, ([studentId, status]) => ({ studentId, status })),
+        marks: Array.from(marks, ([studentId, status]) => ({ studentId, status }))
+          .filter(({ studentId }) => !flags.has(studentId)),
       };
       if (photo !== session.photo) body.photo = photo;
       if (publishing && reason.value.trim()) body.reason = reason.value.trim();
