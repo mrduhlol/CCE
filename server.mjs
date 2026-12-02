@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
@@ -12,6 +12,9 @@ const assets = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/app.mjs', ['app.mjs', 'text/javascript; charset=utf-8']],
   ['/scan.mjs', ['scan.mjs', 'text/javascript; charset=utf-8']],
+  ['/admin.mjs', ['admin.mjs', 'text/javascript; charset=utf-8']],
+  ['/teacher.mjs', ['teacher.mjs', 'text/javascript; charset=utf-8']],
+  ['/student.mjs', ['student.mjs', 'text/javascript; charset=utf-8']],
   ['/style.css', ['style.css', 'text/css; charset=utf-8']],
 ]);
 
@@ -27,6 +30,10 @@ function json(res, value, status = 200) {
 async function readJson(req, limit = 8 * 1024 * 1024) {
   if (req.headers['content-type']?.split(';')[0] !== 'application/json') {
     fail(415, 'Send the request as JSON.');
+  }
+  if (Number(req.headers['content-length']) > limit) {
+    req.resume();
+    fail(413, 'This upload is too large.');
   }
   let size = 0;
   const chunks = [];
@@ -85,6 +92,19 @@ function prepareDemo(db, auth, attendance, passwords) {
   return true;
 }
 
+function newPasswords() {
+  return Object.fromEntries(['admin', 'teacher', 'student'].map(role => [role, randomBytes(18).toString('base64url')]));
+}
+
+function localDemoPasswords(file) {
+  try {
+    writeFileSync(file, JSON.stringify(newPasswords(), null, 2), { flag: 'wx', mode: 0o600 });
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+  }
+  return JSON.parse(readFileSync(file, 'utf8'));
+}
+
 export function createApp({ database = ':memory:', seedDemo = true, demoPasswords } = {}) {
   if (database !== ':memory:') mkdirSync(dirname(database), { recursive: true });
   const db = new DatabaseSync(database);
@@ -92,7 +112,7 @@ export function createApp({ database = ':memory:', seedDemo = true, demoPassword
   db.exec('CREATE TABLE IF NOT EXISTS local_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
   const attendance = createAttendance(db);
   const auth = createAuth(db);
-  const passwords = demoPasswords ?? Object.fromEntries(['admin', 'teacher', 'student'].map(role => [role, randomBytes(18).toString('base64url')]));
+  const passwords = demoPasswords ?? newPasswords();
   const credentials = seedDemo && prepareDemo(db, auth, attendance, passwords) ? passwords : null;
 
   const server = createServer(async (req, res) => {
@@ -124,7 +144,7 @@ export function createApp({ database = ':memory:', seedDemo = true, demoPassword
       }
       if (!path.startsWith('/api/')) fail(404, 'Page not found.');
       if (method === 'POST' && path === '/api/login') {
-        const user = await auth.login(req, res, await readJson(req, 4096));
+        const user = await auth.login(req, res, await readJson(req, 16 * 1024));
         if (!user) fail(401, 'The username or password is incorrect.');
         return json(res, user);
       }
@@ -144,14 +164,14 @@ export function createApp({ database = ':memory:', seedDemo = true, demoPassword
       }
       const session = path.match(/^\/api\/sessions\/(\d+)$/);
       if (session && (method === 'GET' || method === 'PUT' || method === 'DELETE')) {
-        requireRole(user, 'admin', 'teacher');
+        const allowedRoles = method === 'DELETE' ? ['admin'] : ['admin', 'teacher'];
+        requireRole(user, ...allowedRoles);
         const id = Number(session[1]);
         if (method === 'GET') return json(res, attendance.detail(user, id));
         const body = await readJson(req);
         user = auth.current(req);
-        requireRole(user, 'admin', 'teacher');
+        requireRole(user, ...allowedRoles);
         if (method === 'DELETE') {
-          requireRole(user, 'admin');
           return json(res, attendance.cancel(user, id, body));
         }
         if ('photo' in body && body.photo !== null) body.photo = validPhoto(body.photo);
@@ -166,7 +186,7 @@ export function createApp({ database = ':memory:', seedDemo = true, demoPassword
         const roster = path.match(/^\/api\/admin\/sections\/(\d+)\/roster$/);
         if (method === 'GET' && roster) return json(res, attendance.roster(Number(roster[1])));
         if (method === 'POST') {
-          const body = await readJson(req);
+          const body = await readJson(req, roster ? 14 * 1024 * 1024 : 16 * 1024);
           requireRole(auth.current(req), 'admin');
           switch (path) {
             case '/api/admin/sections': return json(res, attendance.addSection(body), 201);
@@ -212,13 +232,15 @@ export function createApp({ database = ':memory:', seedDemo = true, demoPassword
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const directory = fileURLToPath(new URL('./.cce-data/', import.meta.url));
-  const { server, credentials } = createApp({ database: resolve(directory, 'attendance.sqlite') });
+  mkdirSync(directory, { recursive: true });
+  const loginFile = resolve(directory, 'demo-logins.json');
+  const { server } = createApp({
+    database: resolve(directory, 'attendance.sqlite'),
+    demoPasswords: localDemoPasswords(loginFile),
+  });
   const port = Number(process.env.PORT ?? 3000);
   server.listen(port, '127.0.0.1', () => {
     console.log(`CCE attendance is running at http://127.0.0.1:${server.address().port}`);
-    if (credentials) {
-      console.log('Local demo credentials (shown once):');
-      for (const [username, password] of Object.entries(credentials)) console.log(`  ${username}: ${password}`);
-    }
+    console.log(`Local demo credentials: ${loginFile}`);
   });
 }
