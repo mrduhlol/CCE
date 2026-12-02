@@ -38,7 +38,9 @@ function sessionDate(value) {
 
 function sessionPeriod(value) {
   if (typeof value === 'number') return positiveId(value, 'Period');
-  return requiredText(value, 'Period');
+  const text = requiredText(value, 'Period');
+  if (text.includes(String.fromCharCode(1))) fail(400, 'Period contains an invalid character.');
+  return text;
 }
 
 function sessionItem(row) {
@@ -111,6 +113,7 @@ export function createAttendance(db) {
       version INTEGER NOT NULL DEFAULT 1,
       draft_marks TEXT NOT NULL DEFAULT '[]',
       draft_review TEXT NOT NULL DEFAULT '[]',
+      draft_corners TEXT,
       draft_photo TEXT,
       published_version INTEGER,
       UNIQUE (section_id, date, period_key),
@@ -172,6 +175,11 @@ export function createAttendance(db) {
   if (!db.prepare('PRAGMA table_info(attendance_sessions)').all().some(column => column.name === 'draft_review')) {
     db.exec("ALTER TABLE attendance_sessions ADD COLUMN draft_review TEXT NOT NULL DEFAULT '[]'");
   }
+  if (!db.prepare('PRAGMA table_info(attendance_sessions)').all().some(column => column.name === 'draft_corners')) {
+    db.exec('ALTER TABLE attendance_sessions ADD COLUMN draft_corners TEXT');
+  }
+  db.exec(`UPDATE attendance_sessions SET period_key = char(1) || id
+    WHERE state = 'cancelled' AND period_key <> char(1) || id`);
 
   // A reserved write lock keeps each validation, update, and audit insert together.
   function write(operation) {
@@ -195,7 +203,8 @@ export function createAttendance(db) {
   `;
   const readSession = db.prepare(`
     SELECT ${sessionFields}, a.teacher_key AS teacherKey, s.version, s.draft_marks AS draftMarks,
-      s.draft_photo AS photo, s.draft_review AS review, s.published_version AS publishedVersion
+      s.draft_photo AS photo, s.draft_review AS review, s.draft_corners AS corners,
+      s.published_version AS publishedVersion
     ${sessionTables} WHERE s.id = ?
   `);
   const readSection = db.prepare('SELECT id FROM attendance_sections WHERE id = ?');
@@ -213,7 +222,8 @@ export function createAttendance(db) {
   `);
   const updateSession = db.prepare(`
     UPDATE attendance_sessions
-    SET state = ?, version = version + 1, draft_marks = ?, draft_photo = ?, draft_review = ?, published_version = ?
+    SET state = ?, version = version + 1, draft_marks = ?, draft_photo = ?,
+      draft_review = ?, draft_corners = ?, published_version = ?
     WHERE id = ? AND version = ?
   `);
   const addRevision = db.prepare(`
@@ -262,8 +272,8 @@ export function createAttendance(db) {
     if (row.state === 'cancelled') fail(409, 'This session has been cancelled.');
   }
 
-  function applySessionUpdate(row, state, marks, photo, publishedVersion, review = '[]') {
-    const result = updateSession.run(state, marks, photo, review, publishedVersion, row.id, row.version);
+  function applySessionUpdate(row, state, marks, photo, publishedVersion, review = '[]', corners = row.corners) {
+    const result = updateSession.run(state, marks, photo, review, corners, publishedVersion, row.id, row.version);
     if (result.changes !== 1) fail(409, 'The session version has changed.');
   }
 
@@ -274,6 +284,7 @@ export function createAttendance(db) {
       roster: readSnapshot.all(row.id).map(student => ({ ...student })),
       marks: JSON.parse(row.draftMarks),
       review: JSON.parse(row.review),
+      photoCorners: row.corners === null ? null : JSON.parse(row.corners),
       photo: row.photo,
       history: readHistory.all(row.id, row.version)
         .map(entry => ({ ...entry, marks: JSON.parse(entry.marks) })),
@@ -391,7 +402,7 @@ export function createAttendance(db) {
     },
 
     save(user, id, input) {
-      const { version, marks, photo, review, reason, publish = false } = input ?? {};
+      const { version, marks, photo, photoCorners, review, reason, publish = false } = input ?? {};
       return write(() => {
         const row = authorizedSession(user, id);
         requireCurrent(row, version);
@@ -403,6 +414,13 @@ export function createAttendance(db) {
         if (!Array.isArray(nextReview) || nextReview.some(id => !rosterIds.has(id)) ||
             new Set(nextReview).size !== nextReview.length) fail(400, 'Invalid review rows.');
         const nextPhoto = photo === undefined ? row.photo : validatedPhoto(photo);
+        let corners = photo === undefined || photo === row.photo ? row.corners : null;
+        if (photoCorners !== undefined) {
+          if (photoCorners !== null && (!nextPhoto || !Array.isArray(photoCorners) || photoCorners.length !== 4 ||
+              photoCorners.some(point => !point || ![point.x, point.y].every(value =>
+                Number.isFinite(value) && value >= 0 && value <= 1_000_000)))) fail(400, 'Invalid photo corners.');
+          corners = photoCorners === null ? null : JSON.stringify(photoCorners.map(({ x, y }) => ({ x, y })));
+        }
         const nextVersion = row.version + 1;
         const marksJson = JSON.stringify(nextMarks);
         if (publish) {
@@ -423,7 +441,7 @@ export function createAttendance(db) {
           }
         }
         applySessionUpdate(row, publish ? 'published' : 'in_review', marksJson, nextPhoto,
-          publish ? nextVersion : row.publishedVersion, JSON.stringify(nextReview));
+          publish ? nextVersion : row.publishedVersion, JSON.stringify(nextReview), corners);
         return sessionDetail(readSession.get(row.id));
       });
     },
@@ -438,6 +456,7 @@ export function createAttendance(db) {
           requiredText(reason, 'Cancellation reason'), row.draftMarks, row.photo);
         resolveOpen.run('declined', 'This class was cancelled.', user.id, row.id, null, null);
         applySessionUpdate(row, 'cancelled', row.draftMarks, row.photo, row.publishedVersion);
+        db.prepare('UPDATE attendance_sessions SET period_key = char(1) || id WHERE id = ?').run(row.id);
         return sessionDetail(readSession.get(row.id));
       });
     },
