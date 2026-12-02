@@ -2,6 +2,8 @@ function sessionLabel(item) {
   return `${item.subject}, ${item.date}, period ${item.period}`;
 }
 
+const subjectKey = subject => subject.toLowerCase();
+
 export async function render({ root, api, h, notify }) {
   const announce = typeof notify === 'function' ? notify : () => {};
   try {
@@ -10,9 +12,13 @@ export async function render({ root, api, h, notify }) {
     const missed = Array.isArray(data.missed) ? data.missed : [];
     const pending = Array.isArray(data.pending) ? data.pending : [];
     const excused = Array.isArray(data.excused) ? data.excused : [];
-    const options = [...new Set([...subjects, ...missed, ...pending, ...excused].map(x => x.subject))];
+    const options = new Map();
+    for (const { subject } of [...subjects, ...missed, ...pending, ...excused]) {
+      const key = subjectKey(subject);
+      if (!options.has(key)) options.set(key, subject);
+    }
     const filter = h('select', { id: 'record-subject' }, h('option', { value: '' }, 'All subjects'),
-      options.map(subject => h('option', { value: subject }, subject)));
+      [...options].map(([value, subject]) => h('option', { value }, subject)));
     const requestList = h('ul', { className: 'record-list' });
     function showRequests() {
       requestList.replaceChildren(...(requests.length ? requests.map(item => h('li', {},
@@ -63,7 +69,7 @@ export async function render({ root, api, h, notify }) {
       for (const list of [missedList, pendingList, excusedList]) {
         list.querySelector('[data-filter-empty]')?.remove();
         const rows = [...list.querySelectorAll('[data-subject]')];
-        for (const row of rows) row.hidden = Boolean(filter.value && row.dataset.subject !== filter.value);
+        for (const row of rows) row.hidden = Boolean(filter.value && subjectKey(row.dataset.subject) !== filter.value);
         if (rows.length && rows.every(row => row.hidden)) {
           list.append(h('li', { 'data-filter-empty': '', className: 'muted' }, 'No classes for this subject.'));
         }
@@ -80,7 +86,7 @@ export async function render({ root, api, h, notify }) {
         h('h2', { id: 'subjects-heading' }, 'By subject'),
         subjects.length ? h('ul', { className: 'record-list' }, ...subjects.map(item => h('li', { className: 'subject-record' },
           h('button', { type: 'button', className: 'subject-link', onclick: () => {
-            filter.value = item.subject;
+            filter.value = subjectKey(item.subject);
             filter.dispatchEvent(new Event('change'));
             filter.focus();
           } }, item.subject),
