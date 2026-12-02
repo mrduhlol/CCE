@@ -1,7 +1,3 @@
-function element(h, tag, attrs, ...children) {
-  return h(tag, attrs, ...children);
-}
-
 function sessionLabel(item) {
   return `${item.date} · Period ${item.period} · ${item.subject}`;
 }
@@ -9,35 +5,68 @@ function sessionLabel(item) {
 export async function render({ root, api, h, notify, user }) {
   const announce = typeof notify === 'function' ? notify : () => {};
   try {
-    const data = await api('/api/student');
+    const [data, requests] = await Promise.all([api('/api/student'), api('/api/corrections')]);
     const subjects = Array.isArray(data.subjects) ? data.subjects : [];
     const missed = Array.isArray(data.missed) ? data.missed : [];
     const pending = Array.isArray(data.pending) ? data.pending : [];
-    const options = ['All subjects', ...new Set([...subjects, ...missed, ...pending].map(x => x.subject))];
+    const options = [...new Set([...subjects, ...missed, ...pending].map(x => x.subject))];
+    const requestList = h('ul', { className: 'record-list' });
+    function showRequests() {
+      requestList.replaceChildren(...(requests.length ? requests.map(item => h('li', {},
+        h('strong', {}, sessionLabel(item)), h('p', {}, item.state === 'pending' ? 'Pending' :
+          item.state === 'approved' ? 'Approved' : 'Declined'),
+        item.decisionReason ? h('p', {}, item.decisionReason) : null,
+      )) : [h('li', {}, 'No correction requests.')]));
+    }
+    function requestControl(item) {
+      if (requests.some(entry => entry.sessionId === item.sessionId && entry.state === 'pending')) {
+        return h('span', { className: 'badge' }, 'Correction pending');
+      }
+      const reason = h('textarea', { required: true, rows: 2, maxlength: 750 });
+      const submit = h('button', { type: 'submit' }, 'Send request');
+      const details = h('details', {}, h('summary', {}, 'Request a correction'),
+        h('form', { onsubmit: async event => {
+          event.preventDefault();
+          submit.disabled = true;
+          try {
+            const result = await api('/api/corrections', { method: 'POST',
+              body: { sessionId: item.sessionId, reason: reason.value } });
+            requests.unshift({ ...item, ...result });
+            const state = h('span', { className: 'badge', tabindex: '-1' }, 'Correction pending');
+            details.replaceWith(state);
+            state.focus();
+            showRequests();
+            notify('Correction request sent.');
+          } catch (error) {
+            notify(error.message, 'error');
+          } finally {
+            submit.disabled = false;
+          }
+        } }, h('label', {}, 'What should the teacher check?', reason), submit));
+      return details;
+    }
 
     const missedList = h('ul', { 'data-list': 'missed' }, ...(missed.length
-      ? missed.map(item => h('li', { 'data-subject': item.subject }, sessionLabel(item)))
+      ? missed.map(item => h('li', { 'data-subject': item.subject }, sessionLabel(item), requestControl(item)))
       : [h('li', {}, 'No missed sessions.') ]));
     const pendingList = h('ul', { 'data-list': 'pending' }, ...(pending.length
       ? pending.map(item => h('li', { 'data-subject': item.subject }, sessionLabel(item)))
       : [h('li', {}, 'No pending sessions.') ]));
 
-    const page = h('main', { 'data-page': 'student' },
-      h('header', {}, h('h1', {}, 'Attendance'),
-        user?.name ? h('p', {}, `Hello, ${user.name}`) : null),
-      h('section', { 'aria-labelledby': 'overall-heading' },
+    const page = h('div', { className: 'student-view' },
+      h('section', { className: 'student-overview', 'aria-labelledby': 'overall-heading' },
         h('h2', { id: 'overall-heading' }, 'Overall attendance'),
-        h('p', {}, `${data.overall?.percent ?? 0}%`),
-        h('p', {}, `${data.overall?.attended ?? 0} attended out of ${data.overall?.held ?? 0} sessions`),
+        h('p', { className: 'attendance-total' }, data.overall.held ? `${data.overall.percent}%` : '—'),
+        h('p', {}, data.overall.held ? `${data.overall.attended} of ${data.overall.held} classes attended` : 'No counted classes yet.'),
         h('p', {}, `Required cutoff: ${data.cutoff ?? 75}%`)),
       h('section', { 'aria-labelledby': 'subjects-heading' },
         h('h2', { id: 'subjects-heading' }, 'By subject'),
-        subjects.length ? h('ul', {}, ...subjects.map(item => h('li', {},
+        subjects.length ? h('ul', { className: 'record-list' }, ...subjects.map(item => h('li', { className: 'subject-record' },
           h('h3', {}, item.subject),
-          h('p', {}, `${item.percent}%`),
+          h('p', { className: 'subject-percent' }, item.held ? `${item.percent}%` : '—'),
           h('p', {}, `${item.attended} attended out of ${item.held} sessions`),
           h('p', {}, `Cutoff: ${data.cutoff ?? 75}%`),
-          h('p', {}, item.percent < (data.cutoff ?? 75) ? 'Below cutoff' : 'At or above cutoff'))))
+          h('p', { className: 'badge' }, !item.held ? 'No counted classes' : item.percent < data.cutoff ? 'Below cutoff' : 'Meets cutoff'))))
           : h('p', {}, 'No published attendance by subject yet.')),
       h('section', { 'aria-labelledby': 'records-heading' },
         h('h2', { id: 'records-heading' }, 'Session records'),
@@ -47,13 +76,15 @@ export async function render({ root, api, h, notify, user }) {
             const selected = event.target.value;
             for (const list of [missedList, pendingList]) {
               for (const row of list.children ?? []) {
-                row.hidden = selected !== 'All subjects' && row.getAttribute?.('data-subject') !== selected;
+                row.hidden = Boolean(selected && row.hasAttribute('data-subject') && row.getAttribute('data-subject') !== selected);
               }
             }
           },
-        }, ...options.map((subject, index) => h('option', { value: index ? subject : 'All subjects' }, subject)))),
+        }, h('option', { value: '' }, 'All subjects'), ...options.map(subject => h('option', { value: subject }, subject)))),
         h('h3', {}, 'Missed sessions'), missedList,
-        h('h3', {}, 'Pending sessions'), pendingList));
+        h('h3', {}, 'Awaiting publication'), pendingList,
+        h('h3', {}, 'Correction requests'), requestList));
+    showRequests();
     if (root?.replaceChildren) root.replaceChildren(page);
     return page;
   } catch (error) {
