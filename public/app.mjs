@@ -65,7 +65,7 @@ async function api(path, { method = 'GET', body } = {}) {
   return data;
 }
 
-async function show(user, { focus = false, destination = 0 } = {}) {
+async function show(user, { focus = false, destination = null } = {}) {
   const version = ++generation;
   const role = user && roles[user.role];
   landing.hidden = Boolean(role);
@@ -105,7 +105,7 @@ async function show(user, { focus = false, destination = 0 } = {}) {
     target.focus({ preventScroll: true });
     target.scrollIntoView({ block: 'start' });
   }
-  links[destination].setAttribute('aria-current', 'location');
+  links[destination ?? 0].setAttribute('aria-current', 'location');
   navigation.append(...links);
   const guardedApi = async (...args) => {
     if (!current()) throw new Error('This portal has been closed.');
@@ -128,7 +128,7 @@ async function show(user, { focus = false, destination = 0 } = {}) {
     content.replaceChildren();
     await render({ root: content, api: guardedApi, h, user,
       notify: (...args) => { if (current()) notify(...args); } });
-    const target = destination && content.querySelector(role.sections[destination][1]);
+    const target = destination === null ? null : content.querySelector(role.sections[destination][1]);
     if (current() && target) jump(target, destination);
   } catch (error) {
     if (current()) {
