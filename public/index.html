@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Manage college attendance from a paper register or enter marks directly, then check attendance by class and subject.">
-  <meta name="theme-color" content="#202a26">
+  <meta name="theme-color" content="#172d65">
   <title>CCE Attendance</title>
   <link rel="stylesheet" href="/style.css">
   <script type="module" src="/app.mjs"></script>
@@ -20,16 +20,25 @@
     <p id="notice" class="notice" role="status" aria-live="polite" hidden></p>
     <section id="landing" aria-labelledby="landing-title">
       <div class="landing-copy">
-        <h1 id="landing-title">The class register.</h1>
-        <p class="landing-intro">Record each class and see where you stand.</p>
-        <dl class="landing-register">
-          <div><dt>Students</dt><dd>See attendance and missed classes.</dd></div>
-          <div><dt>Teachers</dt><dd>Scan a register or mark attendance by hand.</dd></div>
-          <div><dt>Administrators</dt><dd>Manage class rosters and submissions.</dd></div>
-        </dl>
+        <div class="landing-message">
+          <h1 id="landing-title">Every class on record.</h1>
+          <p class="landing-intro">From the classroom register to each student’s attendance record.</p>
+        </div>
+        <figure class="register-preview" aria-label="Example of a class register">
+          <figcaption><span>Class register</span><span>Example</span></figcaption>
+          <table>
+            <thead><tr><th scope="col">Roll no.</th><th scope="col">Present</th><th scope="col">Absent</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">021</th><td class="example-mark">✓</td><td>—</td></tr>
+              <tr><th scope="row">022</th><td>—</td><td class="example-absence">✓</td></tr>
+              <tr><th scope="row">023</th><td class="example-mark">✓</td><td>—</td></tr>
+            </tbody>
+          </table>
+        </figure>
       </div>
       <section class="login-panel" aria-labelledby="sign-in-title">
         <h2 id="sign-in-title">Sign in</h2>
+        <p class="login-help">Use the account assigned by your college.</p>
         <form id="login-form" method="post" action="/api/login">
           <label for="username">Username</label>
           <input id="username" name="username" autocomplete="username" required>
@@ -41,10 +50,17 @@
       </section>
     </section>
     <section id="workspace" aria-labelledby="portal-title" hidden>
-      <div class="workspace-heading">
-        <h1 id="portal-title"></h1>
+      <aside class="workspace-rail">
+        <p class="portal-role" id="portal-role"></p>
+        <nav id="portal-nav" aria-label="Portal navigation"></nav>
+      </aside>
+      <div class="workspace-body">
+        <div class="workspace-heading">
+          <h1 id="portal-title"></h1>
+          <p id="portal-description"></p>
+        </div>
+        <div id="portal"></div>
       </div>
-      <div id="portal"></div>
     </section>
   </main>
 </body>
