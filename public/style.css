@@ -206,7 +206,7 @@ fieldset { padding: 0; margin: 0; border: 0; min-inline-size: 0; }
 .badge[data-state="in_review"] { background: var(--warn-paper); color: var(--warn); }
 .badge[data-state="cancelled"] { background: var(--error-paper); color: var(--error); }
 .actions, .filters { display: flex; flex-wrap: wrap; align-items: end; gap: .65rem; }
-.filters > label { flex: 0 1 15rem; min-inline-size: 0; }
+.filters > label { flex: 1 1 8rem; min-inline-size: 0; }
 .table-wrap { max-inline-size: 100%; overflow-x: auto; }
 table { border-collapse: collapse; inline-size: 100%; font-variant-numeric: tabular-nums; }
 thead { background: var(--soft); color: var(--forest); }
@@ -244,6 +244,13 @@ details form { margin-block: .6rem .9rem; }
   font-variant-numeric: tabular-nums;
 }
 .student-overview p:last-child { color: var(--forest-ink); }
+.attendance-meter { grid-column: 1 / -1; margin-block-start: .65rem; }
+.attendance-meter progress { inline-size: 100%; block-size: .55rem; display: block; accent-color: var(--signal); }
+.attendance-meter p { font-size: .85rem; margin-block-start: .55rem; }
+.student-counts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .6rem; }
+.student-counts > div { background: var(--sheet); border: 1px solid var(--rule); border-radius: .55rem; padding: .7rem .85rem; }
+.student-counts dt { color: var(--muted); font-size: .84rem; }
+.student-counts dd { color: var(--navy); font-size: 1.4rem; font-weight: 700; font-variant-numeric: tabular-nums; }
 .student-view ul { padding: 0; list-style: none; border-block-start: 1px solid var(--strong-rule); }
 .student-view li { padding: .65rem .15rem; border-block-end: 1px solid var(--rule); }
 .student-view .subject-record {
@@ -280,9 +287,11 @@ details form { margin-block: .6rem .9rem; }
   padding-block: .95rem;
   border-block-end: 1px solid var(--rule);
 }
-.teacher-session h2 { margin-block-end: .3rem; }
+.teacher-session h3 { margin: 0 0 .25rem; }
 .teacher-session p + p { margin-block-start: .35rem; }
 .teacher-session:last-child { border-block-end: 0; }
+.teacher-filters { padding-block: .85rem; border-block-end: 1px solid var(--rule); }
+.teacher-filters :is(input, select) { flex: 1 1 12rem; }
 .teacher-editor-fields { display: grid; gap: 1.3rem; }
 .teacher-scan {
   background: var(--soft);
@@ -296,11 +305,13 @@ details form { margin-block: .6rem .9rem; }
 .teacher-scan input[type="file"], .teacher-editor-fields > label { max-inline-size: 32rem; }
 .teacher-photo-preview { display: block; cursor: crosshair; border: 1px solid var(--rule); }
 .teacher-roster > p { margin-block-end: .55rem; }
+.section-heading { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: .45rem 1rem; margin-block-end: .55rem; }
 .teacher-roster select { min-inline-size: 7rem; }
 .teacher-row-review img { display: block; background: var(--sheet); border: 1px solid var(--rule); }
 .teacher-row-review > p { color: var(--warn); }
 .teacher-history details, .correction-inbox details { border-block-end: 1px solid var(--rule); padding-block: .35rem; }
 .teacher-history details > p, .correction-inbox details > p { margin-block: .35rem; }
+.editor-actions { background: var(--sheet); padding: .75rem; border: 1px solid var(--rule); border-radius: var(--radius); justify-content: end; }
 
 .admin-view {
   display: grid;
@@ -314,6 +325,11 @@ details form { margin-block: .6rem .9rem; }
 .submission-counts > div + div { border-inline-start: 1px solid var(--rule); }
 .submission-counts dt { font-size: .83rem; color: var(--muted); font-variant-numeric: tabular-nums; }
 .submission-counts dd { font-size: 1.25rem; font-variant-numeric: tabular-nums; font-weight: 650; }
+.count-filter { border: 0; padding: .15rem .35rem; min-block-size: 2.2rem; background: transparent; }
+.setup-summary { color: var(--muted); margin-block-end: .65rem; font-size: .9rem; }
+.empty-state { padding: 1rem 0; color: var(--muted); }
+.empty-state h3 { color: var(--ink); margin-block-start: 0; }
+.empty-state button { margin-block-start: .8rem; }
 .admin-overview .filters { margin-block: 1rem; }
 .admin-register th:first-child { min-inline-size: 7rem; }
 .admin-register .session-date,
@@ -341,6 +357,7 @@ details form { margin-block: .6rem .9rem; }
   .landing-intro { margin-block-start: .65rem; }
   h1 { font-size: 2rem; }
   .student-view .subject-record { grid-template-columns: minmax(0, 1fr) auto; }
+  .student-counts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .student-view .subject-record .subject-percent { grid-column: 2; grid-row: 1; }
   .teacher-session { align-items: start; flex-direction: column; gap: .55rem; }
   table :is(th, td) { padding-inline: .45rem; }
