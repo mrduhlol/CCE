@@ -315,11 +315,11 @@ details form { margin-block: .6rem .9rem; }
 
 .admin-view {
   display: grid;
-  grid-template-columns: minmax(0, 1.65fr) minmax(15rem, .95fr);
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
   gap: 1.15rem;
   align-items: start;
 }
-.admin-view > .correction-inbox { grid-column: 1 / -1; }
+.admin-overview { grid-column: 1 / -1; }
 .submission-counts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); background: var(--soft); border-radius: .45rem; font-variant-numeric: tabular-nums; }
 .submission-counts > div { padding: .6rem .5rem; }
 .submission-counts > div + div { border-inline-start: 1px solid var(--rule); }
@@ -332,6 +332,7 @@ details form { margin-block: .6rem .9rem; }
 .empty-state button { margin-block-start: .8rem; }
 .admin-overview .filters { margin-block: 1rem; }
 .admin-register th:first-child { min-inline-size: 7rem; }
+.admin-register thead th { white-space: nowrap; }
 .admin-register .session-date,
 .admin-register .session-state { white-space: nowrap; }
 .admin-register .session-state .badge { overflow-wrap: normal; }
@@ -340,10 +341,8 @@ details form { margin-block: .6rem .9rem; }
 .setup-group { border-block-end: 1px solid var(--rule); padding-block: .3rem; }
 .setup-group:last-child { border-block-end: 0; }
 
-@media (max-width: 70rem) {
-  .admin-view { grid-template-columns: minmax(0, 1fr); }
-}
 @media (max-width: 57rem) {
+  .admin-view { grid-template-columns: minmax(0, 1fr); }
   #workspace { grid-template-columns: minmax(0, 1fr); gap: 1.1rem; }
   .workspace-rail { position: static; padding: .4rem .5rem; }
   .portal-role { display: none; }
