@@ -1,15 +1,27 @@
 const landing = document.getElementById('landing');
 const workspace = document.getElementById('workspace');
 const title = document.getElementById('portal-title');
+const description = document.getElementById('portal-description');
+const portalRole = document.getElementById('portal-role');
+const navigation = document.getElementById('portal-nav');
 const portal = document.getElementById('portal');
 const login = document.getElementById('login-form');
 const logout = document.getElementById('logout');
 const notice = document.getElementById('notice');
 
 const roles = {
-  admin: { title: 'Attendance by section', load: () => import('./admin.mjs') },
-  teacher: { title: 'Class register', load: () => import('./teacher.mjs') },
-  student: { title: 'My attendance', load: () => import('./student.mjs') },
+  admin: { name: 'Administrator', title: 'Attendance by section',
+    description: 'Monitor submissions and manage the class register.',
+    sections: [['Class submissions', '.admin-overview'], ['Register setup', '.admin-setup'], ['Corrections', '.correction-inbox']],
+    load: () => import('./admin.mjs') },
+  teacher: { name: 'Teacher', title: 'Class register',
+    description: 'Open a class, mark attendance, and review corrections.',
+    sections: [['Teaching sessions', '.teacher-sessions'], ['Corrections', '.correction-inbox']],
+    load: () => import('./teacher.mjs') },
+  student: { name: 'Student', title: 'My attendance',
+    description: 'See where you stand and check the classes behind each total.',
+    sections: [['Overview', '#overall-heading'], ['By subject', '#subjects-heading'], ['Class history', '#records-heading']],
+    load: () => import('./student.mjs') },
 };
 
 let generation = 0;
@@ -53,7 +65,7 @@ async function api(path, { method = 'GET', body } = {}) {
   return data;
 }
 
-async function show(user, { focus = false } = {}) {
+async function show(user, { focus = false, destination = 0 } = {}) {
   const version = ++generation;
   const role = user && roles[user.role];
   landing.hidden = Boolean(role);
@@ -61,6 +73,7 @@ async function show(user, { focus = false } = {}) {
   logout.hidden = !role;
   document.body.dataset.portal = role ? user.role : 'landing';
   portal.replaceChildren();
+  navigation.replaceChildren();
   if (!role) {
     title.textContent = '';
     if (focus) login.elements.username.focus();
@@ -68,6 +81,8 @@ async function show(user, { focus = false } = {}) {
   }
 
   title.textContent = role.title;
+  description.textContent = role.description;
+  portalRole.textContent = role.name;
   title.tabIndex = -1;
   const content = h('div', { className: `portal-content portal-${user.role}` });
   portal.append(content);
@@ -75,6 +90,23 @@ async function show(user, { focus = false } = {}) {
   if (focus) title.focus();
 
   const current = () => version === generation;
+  const links = role.sections.map(([name, selector], index) =>
+    h('button', { type: 'button', onclick: () => {
+      const target = content.querySelector(selector);
+      if (!target) return show(user, { destination: index });
+      jump(target, index);
+    } }, name));
+  function jump(target, index) {
+    links.forEach((link, position) => {
+      if (position === index) link.setAttribute('aria-current', 'location');
+      else link.removeAttribute('aria-current');
+    });
+    target.tabIndex = -1;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: 'start' });
+  }
+  links[destination].setAttribute('aria-current', 'location');
+  navigation.append(...links);
   const guardedApi = async (...args) => {
     if (!current()) throw new Error('This portal has been closed.');
     try {
@@ -96,6 +128,8 @@ async function show(user, { focus = false } = {}) {
     content.replaceChildren();
     await render({ root: content, api: guardedApi, h, user,
       notify: (...args) => { if (current()) notify(...args); } });
+    const target = destination && content.querySelector(role.sections[destination][1]);
+    if (current() && target) jump(target, destination);
   } catch (error) {
     if (current()) {
       content.replaceChildren(h('button', { type: 'button', onclick: () => {
