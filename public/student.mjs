@@ -12,6 +12,14 @@ export async function render({ root, api, h, notify }) {
     const missed = Array.isArray(data.missed) ? data.missed : [];
     const pending = Array.isArray(data.pending) ? data.pending : [];
     const excused = Array.isArray(data.excused) ? data.excused : [];
+    const required = Number(data.cutoff);
+    const meetsCutoff = data.overall.held && data.overall.percent >= required;
+    const totals = [
+      ['Attended', data.overall.attended],
+      ['Missed', missed.length],
+      ['Excused', excused.length],
+      ['Awaiting publication', pending.length],
+    ];
     const options = new Map();
     for (const { subject } of [...subjects, ...missed, ...pending, ...excused]) {
       const key = subjectKey(subject);
@@ -81,7 +89,12 @@ export async function render({ root, api, h, notify }) {
         h('h2', { id: 'overall-heading' }, 'Overall attendance'),
         h('p', { className: 'attendance-total' }, data.overall.held ? `${data.overall.percent}%` : '—'),
         h('p', {}, data.overall.held ? `${data.overall.attended} of ${data.overall.held} ${data.overall.held === 1 ? 'class' : 'classes'} attended` : 'No counted classes yet.'),
-        h('p', {}, `Required cutoff: ${data.cutoff ?? 75}%`)),
+        h('p', {}, `Required cutoff: ${required}%`),
+        data.overall.held ? h('div', { className: 'attendance-meter' },
+          h('progress', { max: 100, value: data.overall.percent, 'aria-label': 'Overall attendance percentage' }),
+          h('p', {}, meetsCutoff ? 'Meets the attendance cutoff' : 'Below the attendance cutoff')) : null),
+      h('dl', { className: 'student-counts', 'aria-label': 'Classes by attendance status' },
+        totals.map(([label, value]) => h('div', {}, h('dt', {}, label), h('dd', {}, value)))),
       h('section', { 'aria-labelledby': 'subjects-heading' },
         h('h2', { id: 'subjects-heading' }, 'By subject'),
         subjects.length ? h('ul', { className: 'record-list' }, ...subjects.map(item => h('li', { className: 'subject-record' },
