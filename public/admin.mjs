@@ -68,7 +68,7 @@ export async function render(context) {
         !sessions.length && setup.assignments.length ? h('button', { type: 'button', onclick: () => {
           scheduleGroup.open = true;
           scheduleGroup.querySelector('select').focus();
-        } }, 'Schedule a class') : null));
+        } }, 'Open scheduling') : null));
       return;
     }
     register.append(h('div', { className: 'table-wrap', tabindex: '0', 'aria-label': 'Scheduled classes' },
