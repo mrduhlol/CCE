@@ -31,6 +31,7 @@ export async function render(context) {
     Object.entries(states).map(([value, text]) => h('option', { value }, text)));
   const sectionFilter = h('select', { onchange: drawSessions },
     h('option', { value: '' }, 'All sections'), optionList(setup.sections, item => item.name));
+  const search = input('class-search', { type: 'search', placeholder: 'Subject, section or date', oninput: drawSessions });
   const register = h('div', { className: 'admin-register' });
 
   function formWith(labelText, controls, submit, success) {
@@ -55,11 +56,19 @@ export async function render(context) {
   }
 
   function drawSessions() {
+    const query = search.value.trim().toLowerCase();
     const visible = sessions.filter(item => (!statusFilter.value || statusFilter.value === item.state) &&
-      (!sectionFilter.value || Number(sectionFilter.value) === item.sectionId));
+      (!sectionFilter.value || Number(sectionFilter.value) === item.sectionId) &&
+      (!query || `${item.subject} ${item.sectionName} ${item.date}`.toLowerCase().includes(query)));
     register.replaceChildren();
     if (!visible.length) {
-      register.append(h('p', { className: 'muted' }, 'No classes match this selection.'));
+      register.append(h('div', { className: 'empty-state' },
+        h('h3', {}, sessions.length ? 'No matching classes' : 'No classes scheduled'),
+        h('p', {}, sessions.length ? 'Try a different search or filter.' : 'Schedule a class to open its attendance register.'),
+        !sessions.length && setup.assignments.length ? h('button', { type: 'button', onclick: () => {
+          scheduleGroup.open = true;
+          scheduleGroup.querySelector('select').focus();
+        } }, 'Schedule a class') : null));
       return;
     }
     register.append(h('div', { className: 'table-wrap', tabindex: '0', 'aria-label': 'Scheduled classes' },
@@ -170,15 +179,23 @@ export async function render(context) {
       decision: data.get('decision'), reason: data.get('reason'),
     }, 'PUT'); }, 'Correction request resolved.')));
   const countEntries = Object.entries(states).map(([state, title]) => h('div', {},
-    h('dt', {}, title), h('dd', {}, sessions.filter(item => item.state === state).length)));
+    h('dt', {}, title), h('dd', {}, h('button', { type: 'button', className: 'count-filter',
+      'aria-label': `Filter classes by ${title}`, onclick: () => {
+        statusFilter.value = state;
+        drawSessions();
+        statusFilter.focus();
+      } }, sessions.filter(item => item.state === state).length))));
+  const scheduleGroup = setupGroup('Schedule a class', scheduleForm);
 
   root.replaceChildren(h('div', { className: 'admin-view' },
     h('section', { className: 'admin-overview' }, h('h2', {}, 'Class submissions'),
       h('dl', { className: 'submission-counts' }, countEntries),
-      h('div', { className: 'filters' }, label('Section', sectionFilter), label('Status', statusFilter)),
+      h('div', { className: 'filters' }, label('Search classes', search), label('Section', sectionFilter), label('Status', statusFilter)),
       register),
     h('section', { className: 'admin-setup' }, h('h2', {}, 'Register setup'),
-      setupGroup('Schedule a class', scheduleForm),
+      h('p', { className: 'setup-summary' },
+        `${setup.sections.length} ${setup.sections.length === 1 ? 'section' : 'sections'}, ${setup.teachers.length} ${setup.teachers.length === 1 ? 'teacher' : 'teachers'}`),
+      scheduleGroup,
       setupGroup('Import a roster', rosterForm),
       setupGroup('Create a section', sectionForm),
       setupGroup('Assign a teacher', assignmentForm),
