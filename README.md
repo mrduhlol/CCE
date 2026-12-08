@@ -12,6 +12,15 @@ The database and demo passwords are local files ignored by Git. Use the demo acc
 
 Set `CCE_HOLIDAYS` before starting the server to show official holidays on student calendars. Use a comma-separated list of dates in `YYYY-MM-DD` format.
 
+For student-facing lecturer names and contact instructions, set `CCE_SUBJECT_CONTACTS` to a JSON object keyed by teacher username. Example in PowerShell:
+
+```powershell
+$env:CCE_SUBJECT_CONTACTS = '{"teacher":{"name":"Dr. Rao","channel":"Contact the Computer Science office."}}'
+node server.mjs
+```
+
+The student inbox shows threshold alerts, correction decisions, and approved absences. Attendance reports download as CSV. Calendar downloads are semester snapshots in iCalendar format. They include scheduled classes and configured holidays. Classes are all-day entries with the period in the event title because the portal stores period labels.
+
 ## Try an attendance session
 
 1. Sign in as `admin`. Schedule the seeded Data Structures assignment for a date and period. To try another roster, upload an Excel `.xlsx` or CSV file whose first row has `roll_number` and `name` headers. Format roll numbers as text in Excel to keep leading zeros.
