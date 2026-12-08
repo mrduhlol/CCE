@@ -16,19 +16,42 @@ const isAppPage = location.pathname === '/';
 
 const roles = {
   admin: { name: 'Administrator', title: 'Attendance by section',
-    description: 'Monitor submissions and manage the class register.',
-    sections: [['Class submissions', '.admin-overview'], ['Register setup', '.admin-setup'], ['Corrections', '.correction-inbox']],
+    description: 'Track submissions, manage the register, and review corrections.',
+    sections: [['Submissions', '.admin-overview', 'list'], ['Register setup', '.admin-setup', 'settings'], ['Corrections', '.correction-inbox', 'inbox']],
     load: () => import('./admin.mjs') },
   teacher: { name: 'Teacher', title: 'Class register',
-    description: 'Open a class, mark attendance, and review corrections.',
-    sections: [['Teaching sessions', '.teacher-sessions'], ['Corrections', '.correction-inbox']],
+    description: 'Take attendance and review student corrections.',
+    sections: [['Teaching sessions', '.teacher-sessions', 'calendar'], ['Corrections', '.correction-inbox', 'inbox']],
     load: () => import('./teacher.mjs') },
   student: { name: 'Student', title: 'My attendance',
-    description: 'See where you stand and check the classes behind each total.',
-    sections: [['Overview', '#overall-heading'], ['By subject', '#subjects-heading'], ['Class history', '#records-heading'],
-      ['Inbox', '#student-inbox > summary'], ['Attendance tools', '.student-tools-grid']],
+    description: 'Your attendance, by subject and class.',
+    sections: [['Overview', '#overall-heading', 'trend'], ['By subject', '#subjects-heading', 'book'],
+      ['Class history', '#records-heading', 'list'], ['Inbox', '#student-inbox > summary', 'inbox'],
+      ['Attendance tools', '.student-tools-grid', 'settings']],
     load: () => import('./student.mjs') },
 };
+
+const navigationIcons = {
+  trend: 'M4 4v16h16M7 15l4-5 4 3 5-6',
+  book: 'M12 6c-2-2-5-3-9-2v14c4-1 7 0 9 2 2-2 5-3 9-2V4c-4-1-7 0-9 2v14',
+  list: 'M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01',
+  inbox: 'M4 5h16l2 9v5H2v-5l2-9Z M2 14h6l2 2h4l2-2h6',
+  settings: 'M4 7h16M4 17h16M8 4v6M16 14v6',
+  calendar: 'M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z M7 3v4m10-4v4M3 10h18m-12 5h6',
+};
+const svgNamespace = 'http://www.w3.org/2000/svg';
+
+function navigationIcon(name) {
+  const svg = document.createElementNS(svgNamespace, 'svg');
+  for (const [attribute, value] of Object.entries({ class: 'nav-icon', viewBox: '0 0 24 24', fill: 'none',
+    stroke: 'currentColor', 'stroke-width': 1.7, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' })) {
+    svg.setAttribute(attribute, value);
+  }
+  const path = document.createElementNS(svgNamespace, 'path');
+  path.setAttribute('d', navigationIcons[name]);
+  svg.append(path);
+  return svg;
+}
 
 let generation = 0;
 let portalLifetime;
@@ -111,12 +134,12 @@ async function show(user, { focus = false, destination = null } = {}) {
   if (focus) title.focus();
 
   const current = () => version === generation;
-  const links = role.sections.map(([name, selector], index) =>
+  const links = role.sections.map(([name, selector, icon], index) =>
     h('button', { type: 'button', onclick: () => {
       const target = content.querySelector(selector);
       if (!target || target.closest('[hidden]')) return show(user, { destination: index });
       jump(target, index);
-    } }, name));
+    } }, navigationIcon(icon), name));
   function jump(target, index) {
     links.forEach((link, position) => {
       if (position === index) link.setAttribute('aria-current', 'location');
