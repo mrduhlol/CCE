@@ -627,10 +627,24 @@ button.student-calendar-day:hover:not(:disabled) { color: var(--day-number, var(
 .student-view .record-list + p, .student-view section > label { margin-block-end: .9rem; }
 .student-view section > label { max-inline-size: 18rem; }
 
+[data-portal="teacher"] .site-main { max-inline-size: 78rem; }
+[data-portal="teacher"] #workspace { display: block; }
+[data-portal="teacher"] .workspace-rail { display: none; }
 .teacher-view { display: grid; gap: 1rem; }
 .teacher-view > button { justify-self: start; }
-.teacher-sessions { background: var(--sheet); border: 1px solid var(--rule); border-radius: var(--radius); padding-inline: clamp(.85rem, 2vw, 1.35rem); }
-.teacher-sessions > p { margin-block: 1rem; }
+.teacher-desk-nav, .teacher-queue-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.teacher-desk-nav button[aria-pressed="true"], .teacher-queue-tabs button[aria-pressed="true"] { background: var(--navy); color: #fff; border-color: var(--navy); }
+.teacher-nav-count { display: inline-block; min-inline-size: 1.45rem; margin-inline-start: .4rem; padding: .12rem .3rem; border-radius: .4rem; background: var(--signal); color: var(--navy); text-align: center; font-size: .72rem; font-weight: 800; }
+.teacher-sessions { display: grid; gap: 1rem; }
+.teacher-brief { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .7rem 1rem; padding: 1.2rem; border-radius: var(--radius); background: var(--navy-deep); color: #fff; }
+.teacher-brief p { margin-block-start: .3rem; color: #e1ebf3; }
+.teacher-brief button.primary { background: var(--orange); border-color: var(--orange); color: var(--navy-deep); }
+.teacher-brief button.primary:hover:not(:disabled) { background: #ffad6d; }
+.teacher-register-panel { border: 1px solid var(--rule); border-radius: var(--radius); background: var(--sheet); padding: clamp(.8rem, 2vw, 1.25rem); }
+.teacher-register-panel > h2 { margin-block-end: .65rem; }
+.teacher-date-group > h3 { margin: .55rem 0 0; }
+.teacher-request-list > details > summary { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .25rem .6rem; }
+.teacher-request-list > details > summary small { display: block; color: var(--muted); }
 .teacher-session {
   display: flex;
   align-items: center;
@@ -640,7 +654,6 @@ button.student-calendar-day:hover:not(:disabled) { color: var(--day-number, var(
   border-block-end: 1px solid var(--rule);
 }
 .teacher-session h3 { margin: 0 0 .25rem; }
-.teacher-session:last-of-type { border-block-end: 0; }
 .teacher-session-copy { flex: 1 1 auto; }
 .teacher-session-copy p { font-size: .91rem; }
 .teacher-session-actions, .teacher-editor-heading { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .65rem; }
@@ -651,8 +664,16 @@ button.student-calendar-day:hover:not(:disabled) { color: var(--day-number, var(
 .teacher-filters { margin-block: .9rem .1rem; padding: .65rem; border: 1px solid var(--rule); border-radius: .6rem; background: var(--soft); }
 .teacher-filters label:first-child { flex: 1.7 1 9rem; }
 .staff-results { margin-block: .55rem .35rem; font-size: .82rem; }
-.teacher-sessions > .staff-results { margin-block: .65rem .1rem; padding-block-end: .5rem; border-block-end: 1px solid var(--rule); }
 .teacher-editor-fields { display: grid; gap: 1.3rem; }
+.teacher-editor-layout { display: grid; gap: 1rem; }
+.teacher-editor-tools { min-inline-size: 0; display: grid; gap: .8rem; align-content: start; }
+.teacher-roster-progress { display: grid; gap: .25rem; color: var(--muted); }
+.teacher-roster-progress progress { inline-size: 100%; }
+.teacher-mark-tally { display: grid; grid-template-columns: repeat(auto-fit, minmax(5.2rem, 1fr)); gap: .35rem; margin-block: .65rem; }
+.teacher-mark-tally > div { min-inline-size: 0; padding: .3rem .5rem; border: 1px solid var(--rule); border-radius: .45rem; }
+.teacher-mark-tally dt { color: var(--muted); font-size: .77rem; }
+.teacher-mark-tally dd { font-weight: 800; font-variant-numeric: tabular-nums; }
+.teacher-save-status { flex: 1 1 auto; align-self: center; font-size: .83rem; color: var(--muted); }
 .teacher-scan {
   background: var(--soft);
   border: 1px solid var(--rule);
