@@ -315,6 +315,7 @@ function renderSemester({ h, api, data, tools, semester, today, current, request
     h('section', { className: 'student-subject-section', 'aria-labelledby': 'subjects-heading' },
       h('h2', { id: 'subjects-heading' }, 'By subject'),
       subjects.length ? cards : h('p', { className: 'muted' }, 'No subjects in this semester.')),
+    studentSemesterTools({ h, api, notify, data, tools, timeline, history, semester, through, readOnly, calendarId }),
     h('section', { className: 'student-records', 'aria-labelledby': 'records-heading' },
       h('h2', { id: 'records-heading' }, 'Class records'),
       h('dl', { className: 'student-counts', 'aria-label': 'Classes by attendance status' },
@@ -324,8 +325,7 @@ function renderSemester({ h, api, data, tools, semester, today, current, request
       h('h3', {}, 'Missed classes'), missedList,
       h('h3', {}, 'Awaiting publication'), pendingList,
       h('h3', {}, 'Excused classes'), excusedList,
-      ...(readOnly ? [] : [h('h3', {}, 'Correction requests'), requestList])),
-    studentSemesterTools({ h, api, notify, data, tools, timeline, history, semester, through, readOnly, calendarId }));
+      ...(readOnly ? [] : [h('h3', {}, 'Correction requests'), requestList])));
   semesterView.append(dashboard);
   return { content: semesterView, openRecord(sessionId) {
     showOverview();
@@ -351,10 +351,11 @@ export async function render({ root, api, h, user, notify = () => {}, signal }) 
     let openClass;
     let inboxSnapshot;
     let syncing = false;
+    let correctionVersion = 0;
     const inbox = studentInboxPanel({ h, api, notify, openRecord: async record => {
       try {
         const latest = await api('/api/student');
-        if (signal?.aborted) return;
+        if (signal?.aborted || showingSample) return;
         Object.assign(data, latest);
         realTerms = attendanceSemesters([...data.history, ...tools.revisions], current);
         realStart = semesterFor(dayNumber(record.date)).start;
@@ -376,12 +377,11 @@ export async function render({ root, api, h, user, notify = () => {}, signal }) 
     async function syncInbox() {
       if (syncing || showingSample || document.visibilityState !== 'visible') return;
       syncing = true;
+      const before = correctionVersion;
       try {
         const [latest, corrections] = await Promise.all([api('/api/student/tools'), api('/api/corrections')]);
         if (signal?.aborted) return;
-        const pendingLocal = requests.filter(request => submitting.has(request.sessionId) &&
-          !corrections.some(item => item.id === request.id));
-        requests.splice(0, requests.length, ...pendingLocal, ...corrections);
+        if (!submitting.size && before === correctionVersion) requests.splice(0, requests.length, ...corrections);
         const { revisions, excuses, contacts, readThrough } = latest;
         Object.assign(tools, { revisions, excuses, contacts, readThrough });
         updateInbox();
@@ -394,11 +394,13 @@ export async function render({ root, api, h, user, notify = () => {}, signal }) 
 
     async function saveCorrection(item, reason) {
       submitting.add(item.sessionId);
+      correctionVersion++;
       try {
         const result = await api('/api/corrections', { method: 'POST', body: { sessionId: item.sessionId, reason } });
         if (!requests.some(request => request.id === result.id)) requests.unshift({ ...item, ...result });
       } finally {
         submitting.delete(item.sessionId);
+        correctionVersion++;
       }
     }
 
@@ -419,6 +421,7 @@ export async function render({ root, api, h, user, notify = () => {}, signal }) 
       }
       notify();
       refresh(true);
+      if (!showingSample) syncInbox();
     } }, 'View sample attendance');
     const sampleNotice = h('p', { className: 'student-sample-notice', role: 'status', hidden: true },
       'Sample attendance is view-only.');
