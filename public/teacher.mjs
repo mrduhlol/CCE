@@ -206,6 +206,7 @@ export async function render({ root, api, h, notify }) {
       const filter = h('select', { 'aria-label': 'Filter teaching sessions by status' },
         h('option', { value: '' }, 'All statuses'),
         Object.entries(states).map(([value, label]) => h('option', { value }, label)));
+      const count = h('p', { className: 'staff-results muted', role: 'status' });
       const cards = sessions.map(session => {
         const open = button(
           session.state === 'cancelled' ? 'View attendance' : 'Open attendance',
@@ -222,12 +223,12 @@ export async function render({ root, api, h, notify }) {
           },
         );
         return h('article', { className: 'panel teacher-session' },
-          h('div', {},
+          h('div', { className: 'teacher-session-copy' },
             h('h3', {}, session.subject),
-            h('p', {}, sessionCaption(session)),
-            h('p', { className: 'badge', 'data-state': session.state }, states[session.state]),
+            h('p', { className: 'muted' }, sessionCaption(session)),
           ),
-          open,
+          h('div', { className: 'teacher-session-actions' },
+            h('p', { className: 'badge', 'data-state': session.state }, states[session.state]), open),
         );
       });
       const empty = h('p', { className: 'empty-state', hidden: true }, 'No classes match these filters.');
@@ -238,11 +239,15 @@ export async function render({ root, api, h, notify }) {
           card.hidden = Boolean((filter.value && filter.value !== session.state) ||
             (query && !`${session.subject} ${sessionCaption(session)}`.toLowerCase().includes(query)));
         });
-        empty.hidden = cards.some(card => !card.hidden);
+        const visible = cards.filter(card => !card.hidden).length;
+        empty.hidden = visible > 0;
+        count.textContent = `${visible} ${visible === 1 ? 'class' : 'classes'}`;
       };
       search.addEventListener('input', refresh);
       filter.addEventListener('change', refresh);
-      list.replaceChildren(h('div', { className: 'teacher-filters filters' }, search, filter), ...cards, empty);
+      list.replaceChildren(h('div', { className: 'teacher-filters filters' },
+        h('label', {}, 'Search classes', search), h('label', {}, 'Status', filter)), count, ...cards, empty);
+      refresh();
     } catch (error) {
       report(error, 'Sessions could not be loaded.');
       list.replaceChildren(h('p', {}, 'Sessions could not be loaded.'), button('Try again', showSessions));
@@ -567,7 +572,8 @@ export async function render({ root, api, h, notify }) {
     if (!cancelled) fieldset.append(reasonField, h('div', { className: 'actions editor-actions' }, draft, publish));
     updateDetails();
     const heading = h('h2', { tabindex: '-1' }, session.subject);
-    view.replaceChildren(back, heading, h('p', {}, sessionCaption(session)), state, fieldset, history);
+    view.replaceChildren(back, h('div', { className: 'teacher-editor-heading' },
+      h('div', {}, heading, h('p', { className: 'muted' }, sessionCaption(session))), state), fieldset, history);
     heading.focus();
     if (canScan && photo && photoCorners) {
       const savedPhoto = photo;
