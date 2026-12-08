@@ -122,6 +122,7 @@ async function show(user, { focus = false, destination = null } = {}) {
       if (position === index) link.setAttribute('aria-current', 'location');
       else link.removeAttribute('aria-current');
     });
+    if (target.matches('#student-inbox > summary')) target.parentElement.open = true;
     target.tabIndex = -1;
     target.focus({ preventScroll: true });
     target.scrollIntoView({ block: 'start' });
