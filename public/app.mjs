@@ -17,17 +17,18 @@ const isAppPage = location.pathname === '/';
 const roles = {
   admin: { name: 'Administrator', title: 'Attendance by section',
     description: 'Track submissions, manage the register, and review corrections.',
-    sections: [['Submissions', '.admin-overview', 'list'], ['Register setup', '.admin-setup', 'settings'], ['Corrections', '.correction-inbox', 'inbox']],
+    sections: [['Submissions', '.admin-overview', 'list'], ['Register setup', '.admin-setup', 'settings', 'Setup'],
+      ['Corrections', '.correction-inbox', 'inbox']],
     load: () => import('./admin.mjs') },
   teacher: { name: 'Teacher', title: 'Class register',
     description: 'Take attendance and review student corrections.',
-    sections: [['Teaching sessions', '.teacher-sessions', 'calendar'], ['Corrections', '.correction-inbox', 'inbox']],
+    sections: [['Teaching sessions', '.teacher-sessions', 'calendar', 'Classes'], ['Corrections', '.correction-inbox', 'inbox']],
     load: () => import('./teacher.mjs') },
   student: { name: 'Student', title: 'My attendance',
     description: 'Your attendance, by subject and class.',
-    sections: [['Overview', '#overall-heading', 'trend'], ['By subject', '#subjects-heading', 'book'],
-      ['Class history', '#records-heading', 'list'], ['Inbox', '#student-inbox > summary', 'inbox'],
-      ['Attendance tools', '.student-tools-grid', 'settings']],
+    sections: [['Overview', '#overall-heading', 'trend'], ['By subject', '#subjects-heading', 'book', 'Subjects'],
+      ['Class history', '#records-heading', 'list', 'History'], ['Inbox', '#student-inbox > summary', 'inbox'],
+      ['Attendance tools', '.student-tools-grid', 'settings', 'Tools']],
     load: () => import('./student.mjs') },
 };
 
@@ -134,12 +135,13 @@ async function show(user, { focus = false, destination = null } = {}) {
   if (focus) title.focus();
 
   const current = () => version === generation;
-  const links = role.sections.map(([name, selector, icon], index) =>
-    h('button', { type: 'button', onclick: () => {
+  const links = role.sections.map(([name, selector, icon, short = name], index) =>
+    h('button', { type: 'button', 'aria-label': name, onclick: () => {
       const target = content.querySelector(selector);
       if (!target || target.closest('[hidden]')) return show(user, { destination: index });
       jump(target, index);
-    } }, navigationIcon(icon), name));
+    } }, navigationIcon(icon), h('span', { className: 'nav-label' }, name),
+    h('span', { className: 'nav-label-short', 'aria-hidden': 'true' }, short)));
   function jump(target, index) {
     links.forEach((link, position) => {
       if (position === index) link.setAttribute('aria-current', 'location');
