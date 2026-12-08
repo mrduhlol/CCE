@@ -424,7 +424,7 @@ export async function render({ root, api, h, user, notify = () => {}, signal }) 
       if (!showingSample) syncInbox();
     } }, 'View sample attendance');
     const sampleNotice = h('p', { className: 'student-sample-notice', role: 'status', hidden: true },
-      'Sample records · Read-only');
+      'Sample · Read-only');
     const dashboard = h('div', { className: 'student-semester-content' });
 
     function refresh(updateOptions = false) {
@@ -452,8 +452,8 @@ export async function render({ root, api, h, user, notify = () => {}, signal }) 
 
     const page = h('div', { className: 'student-dashboard' },
       h('div', { className: 'student-controls' }, h('div', { className: 'student-toolbar' },
-        h('label', { htmlFor: 'student-semester' }, 'Semester', selector), demo), inbox.panel),
-      sampleNotice, dashboard);
+        h('label', { htmlFor: 'student-semester' }, 'Semester', selector),
+        demo && h('div', { className: 'student-demo-controls' }, sampleNotice, demo)), inbox.panel), dashboard);
     refresh(true);
     root.replaceChildren(page);
     const poll = setInterval(syncInbox, 60_000);
