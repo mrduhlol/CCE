@@ -292,6 +292,7 @@ body[data-portal="landing"] .site-main {
 #portal-nav button[aria-current="location"] .nav-icon { color: #ffac69; }
 #portal-nav button:focus-visible { outline-color: #ffc18b; }
 .nav-icon { display: block; flex: none; inline-size: 1.15rem; block-size: 1.15rem; }
+.nav-label-short { display: none; }
 .workspace-heading { margin-block-end: .9rem; padding-block: .1rem .9rem; border-block-end: 1px solid var(--rule); }
 .workspace-heading p { color: var(--muted); margin-block-start: .32rem; font-size: .91rem; }
 .portal-content :is(section, h2, .teacher-sessions, #student-inbox > summary, .student-tools-grid) { scroll-margin-block: 5.3rem 1rem; }
@@ -638,10 +639,18 @@ button.student-calendar-day:hover:not(:disabled) { color: var(--day-number, var(
   border-block-end: 1px solid var(--rule);
 }
 .teacher-session h3 { margin: 0 0 .25rem; }
-.teacher-session p + p { margin-block-start: .35rem; }
-.teacher-session:last-child { border-block-end: 0; }
+.teacher-session:last-of-type { border-block-end: 0; }
+.teacher-session-copy { flex: 1 1 auto; }
+.teacher-session-copy p { font-size: .91rem; }
+.teacher-session-actions, .teacher-editor-heading { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .65rem; }
+.teacher-session-actions button { flex: none; border-color: var(--rule); }
+.teacher-editor-heading { justify-content: space-between; padding: .75rem .9rem; border: 1px solid var(--rule); border-radius: var(--radius); background: var(--sheet); }
+.teacher-editor-heading h2 { margin-block-end: .25rem; }
+.teacher-editor-heading p { font-size: .9rem; }
 .teacher-filters { margin-block: .9rem .1rem; padding: .65rem; border: 1px solid var(--rule); border-radius: .6rem; background: var(--soft); }
-.teacher-filters :is(input, select) { flex: 1 1 12rem; }
+.teacher-filters label:first-child { flex: 1.7 1 9rem; }
+.staff-results { margin-block: .55rem .35rem; font-size: .82rem; }
+.teacher-sessions > .staff-results { margin-block: .65rem .1rem; padding-block-end: .5rem; border-block-end: 1px solid var(--rule); }
 .teacher-editor-fields { display: grid; gap: 1.3rem; }
 .teacher-scan {
   background: var(--soft);
@@ -676,6 +685,9 @@ button.student-calendar-day:hover:not(:disabled) { color: var(--day-number, var(
 .submission-counts dt { font-size: .83rem; color: var(--muted); font-variant-numeric: tabular-nums; }
 .submission-counts dd { font-size: 1.3rem; font-variant-numeric: tabular-nums; font-weight: 800; }
 .count-filter { border: 0; padding: .15rem .35rem; min-block-size: 2.2rem; background: transparent; }
+.count-filter[aria-pressed="true"] { color: var(--orange-ink); background: var(--warn-paper); box-shadow: inset 0 0 0 1px #e7c4af; }
+.submission-counts [data-state="published"] .count-filter:not([aria-pressed="true"]) { color: var(--green); }
+.submission-counts [data-state="cancelled"] .count-filter:not([aria-pressed="true"]) { color: var(--error); }
 .setup-summary { color: var(--muted); margin-block-end: .65rem; font-size: .9rem; }
 .empty-state { padding: 1rem 0; color: var(--muted); }
 .empty-state h3 { color: var(--ink); margin-block-start: 0; }
@@ -704,6 +716,20 @@ button.student-calendar-day:hover:not(:disabled) { color: var(--day-number, var(
   .site-main { padding-block-start: .7rem; }
   .site-header-inner { min-block-size: 3.65rem; padding-block: .35rem; }
   #workspace { gap: .7rem; }
+  #portal-nav { overflow: visible; }
+  #portal-nav button {
+    flex: 1 1 0;
+    min-inline-size: 0;
+    min-block-size: 2.8rem;
+    flex-direction: column;
+    justify-content: center;
+    gap: .12rem;
+    padding: .22rem .05rem;
+    font-size: .7rem;
+    text-align: center;
+  }
+  .nav-label { display: none; }
+  .nav-label-short { display: block; }
   .workspace-heading { padding-block: .08rem .55rem; margin-block-end: .7rem; }
   .workspace-heading p { margin-block-start: .22rem; font-size: .82rem; }
   h1 { font-size: 1.95rem; }
@@ -714,13 +740,28 @@ button.student-calendar-day:hover:not(:disabled) { color: var(--day-number, var(
   .student-summary, .student-subjects { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .student-summary-metric:first-child { grid-column: 1 / -1; }
   .student-subjects { grid-template-columns: minmax(0, 1fr); }
+  .student-chart-header { flex-wrap: nowrap; gap: .4rem; }
+  .student-chart-header h2 { font-size: 1.2rem; }
+  .student-chart-header p { font-size: .78rem; }
+  .student-chart-zoom > span { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); }
+  .student-chart-zoom button { min-inline-size: 2.3rem; min-block-size: 2.5rem; }
+  .student-chart-legend { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-block-start: .55rem; }
+  .student-chart-legend button { overflow-wrap: anywhere; }
   .student-plot:not(.student-mini-plot) { block-size: 15rem; }
   .student-counts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .teacher-session { align-items: start; flex-direction: column; gap: .55rem; }
+  .teacher-session-actions { inline-size: 100%; justify-content: space-between; }
   table :is(th, td) { padding-inline: .45rem; }
-}
-@media (max-width: 24rem) {
   .submission-counts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .submission-counts > div:nth-child(3) { border-inline-start: 0; }
   .submission-counts > div:nth-child(n+3) { border-block-start: 1px solid var(--rule); }
+  .admin-register thead { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); }
+  .admin-register tbody tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; padding: .65rem .75rem; gap: .25rem .5rem; }
+  .admin-register tbody tr + tr { border-block-start: 1px solid var(--rule); }
+  .admin-register tbody :is(th, td) { min-inline-size: 0; padding: 0; border: 0; }
+  .admin-register tbody th, .admin-register td:has(details[open]) { grid-column: 1 / -1; }
+  .admin-register .session-date, .admin-register .session-state { white-space: normal; }
+  .admin-register .session-date, .admin-register .session-period { font-size: .84rem; color: var(--muted); }
+  .admin-register .session-period::before { content: 'Period '; }
+  .admin-register td > details summary { font-size: .84rem; }
 }
