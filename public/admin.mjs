@@ -82,12 +82,13 @@ export async function render(context) {
       return;
     }
     register.append(h('div', { className: 'table-wrap', tabindex: '0', 'aria-label': 'Scheduled classes' },
-      h('table', {}, h('thead', {}, h('tr', {}, ['Class', 'Date', 'Period', 'Status', 'Action'].map(text => h('th', { scope: 'col' }, text)))),
-        h('tbody', {}, visible.map(item => h('tr', {},
-          h('th', { scope: 'row' }, item.subject, h('span', { className: 'table-secondary' }, item.sectionName)),
-          h('td', { className: 'session-date' }, item.date), h('td', {}, item.period),
-          h('td', { className: 'session-state' }, h('span', { className: 'badge', 'data-state': item.state }, states[item.state])),
-          h('td', {}, item.state === 'cancelled' ? '—' : h('details', {},
+      h('table', { role: 'table' }, h('thead', {}, h('tr', {}, ['Class', 'Date', 'Period', 'Status', 'Action'].map(text => h('th', { scope: 'col' }, text)))),
+        h('tbody', { role: 'rowgroup' }, visible.map(item => h('tr', { role: 'row' },
+          h('th', { scope: 'row', role: 'rowheader' }, item.subject, h('span', { className: 'table-secondary' }, item.sectionName)),
+          h('td', { className: 'session-date', role: 'cell' }, item.date),
+          h('td', { className: 'session-period', role: 'cell' }, item.period),
+          h('td', { className: 'session-state', role: 'cell' }, h('span', { className: 'badge', 'data-state': item.state }, states[item.state])),
+          h('td', { role: 'cell' }, item.state === 'cancelled' ? '—' : h('details', {},
             h('summary', {}, 'Cancel class'),
             formWith('Confirm cancellation', [label('Reason', input('reason', { required: true, maxlength: 500 }))], async data => {
               const detail = await api(`/api/sessions/${item.id}`);
