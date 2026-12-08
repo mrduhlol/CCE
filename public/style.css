@@ -152,7 +152,7 @@ body[data-portal="landing"] .site-main {
   margin-inline: auto;
   border-radius: 1.4rem;
   overflow: hidden;
-  box-shadow: 0 1rem 3rem #18263824;
+  box-shadow: 0 1rem 3rem #0000001f;
   font-family: Manrope, var(--font-body);
   zoom: var(--login-scale);
 }
