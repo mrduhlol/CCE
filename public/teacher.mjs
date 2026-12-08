@@ -145,7 +145,7 @@ function cropMarks(h, image, boxes) {
   return canvas.toDataURL('image/png');
 }
 
-export async function render({ root, api, h, notify }) {
+export async function render({ root, api, h, notify, signal }) {
   const view = h('section', { className: 'teacher-view' });
   root.replaceChildren(view);
   const button = (label, action, attrs = {}) =>
@@ -157,6 +157,10 @@ export async function render({ root, api, h, notify }) {
   let requestState = 'pending';
   let requestSearch = '';
   let returnToSession;
+  let mayLeave = () => true;
+  root.addEventListener('portal:leave', event => {
+    if (!mayLeave()) event.preventDefault();
+  }, { signal });
 
   async function showSessions() {
     const loading = h('p', { role: 'status' }, 'Loading sessions…');
@@ -376,17 +380,31 @@ export async function render({ root, api, h, notify }) {
     const cancelled = session.state === 'cancelled';
     const state = h('p', { className: 'badge' }, states[session.state]);
     const progress = h('p', { role: 'status' });
+    const meter = h('progress', { max: Math.max(1, session.roster.length), 'aria-label': 'Roster marked' });
+    const tally = h('dl', { className: 'teacher-mark-tally' });
+    const saveStatus = h('p', { className: 'teacher-save-status', role: 'status' });
     const tbody = h('tbody');
     const history = h('section', { className: 'panel teacher-history' });
     const attached = h('div', { className: 'teacher-attached-photo' });
     const reason = h('textarea', { rows: 2 });
     const reasonField = h('label', {}, 'Correction reason', reason);
     const scanPanel = h('details', { className: 'teacher-scan' });
-    const back = button('Back to sessions', showSessions);
+    const back = button('Back to sessions', () => {
+      if (!mayLeave()) return;
+      window.removeEventListener('beforeunload', beforeUnload);
+      mayLeave = () => true;
+      showSessions();
+    });
     const draft = button('Save draft', () => save(false));
     const publish = button('Publish attendance', () => save(true), { className: 'primary' });
     const fieldset = h('fieldset', { className: 'teacher-editor-fields' });
     const rows = new Map();
+    const searchRoster = h('input', { type: 'search', placeholder: 'Name or roll number', oninput: filterRoster });
+    const filterMark = h('select', { onchange: filterRoster }, [['all', 'Everyone'], ['unmarked', 'Unmarked'],
+      ['review', 'Needs review'], ...Object.entries(markLabels).filter(([key]) => key)]
+      .map(([value, label]) => h('option', { value }, label)));
+    const rosterResult = h('p', { className: 'staff-results muted', role: 'status' });
+    const emptyRoster = h('p', { className: 'empty-state', hidden: true }, 'No students match these filters.');
     const canScan = session.roster.length > 0 && session.roster.length <= maxRows;
     const markUnmarked = button('Mark unmarked present', () => {
       for (const { id } of session.roster) {
@@ -398,18 +416,64 @@ export async function render({ root, api, h, notify }) {
       updateProgress();
     });
 
+    function dirty() {
+      return photo !== session.photo || JSON.stringify(photoCorners) !== JSON.stringify(session.photoCorners) ||
+        Boolean(reason.value.trim()) || marks.size !== session.marks.length ||
+        session.marks.some(mark => marks.get(mark.studentId) !== mark.status) ||
+        flags.size !== (session.review?.length ?? 0) || (session.review ?? []).some(id => !flags.has(id));
+    }
+
+    function beforeUnload(event) {
+      if (!dirty() && !saving) return;
+      event.preventDefault();
+      event.returnValue = '';
+    }
+
+    mayLeave = () => {
+      if (saving) { notify('Wait for the save to finish before leaving this register.', 'error'); return false; }
+      return !dirty() || window.confirm('Leave this register and discard unsaved changes?');
+    };
+
+    function filterRoster() {
+      const query = searchRoster.value.trim().toLowerCase();
+      const filter = filterMark.value;
+      let visible = 0;
+      for (const student of session.roster) {
+        const { row } = rows.get(student.id);
+        const mark = marks.get(student.id);
+        const matches = filter === 'all' || (filter === 'review' ? flags.has(student.id) :
+          filter === 'unmarked' ? !mark : mark === filter);
+        row.hidden = !matches || (query && !`${student.name} ${student.rollNumber}`.toLowerCase().includes(query));
+        if (!row.hidden) visible++;
+      }
+      emptyRoster.hidden = visible > 0;
+      rosterResult.textContent = `${visible} of ${session.roster.length} students`;
+    }
+
     function updateProgress() {
       const remaining = session.roster.length - marks.size;
       progress.textContent = `${marks.size} of ${session.roster.length} marked${flags.size ? `, ${flags.size} to review` : ''}`;
+      meter.value = marks.size;
+      const counts = { present: 0, absent: 0, excused: 0, unmarked: remaining, review: flags.size };
+      for (const mark of marks.values()) counts[mark]++;
+      const captions = { ...markLabels, unmarked: 'Unmarked', review: 'To review' };
+      tally.replaceChildren(...Object.entries(counts).map(([key, value]) => h('div', { 'data-mark': key },
+        h('dt', {}, captions[key]), h('dd', {}, value))));
+      filterRoster();
+      if (dirty() || saving) window.addEventListener('beforeunload', beforeUnload, { signal });
+      else window.removeEventListener('beforeunload', beforeUnload);
+      if (!saving) saveStatus.textContent = dirty() ? 'Unsaved changes' :
+        session.state === 'in_review' ? 'Draft saved' : session.state === 'published' ? 'Attendance published' : '';
       publish.disabled = saving || remaining > 0 || !session.roster.length || flags.size > 0 ||
         (hasPublication() && !reason.value.trim());
       markUnmarked.disabled = !session.roster.some(({ id }) => !marks.has(id) && !flags.has(id));
     }
 
     function updateRow(studentId) {
-      const { select, review } = rows.get(studentId);
+      const { select, review, row } = rows.get(studentId);
       const flag = flags.get(studentId);
       select.value = marks.get(studentId) ?? '';
+      row.dataset.mark = select.value || 'unmarked';
       review.replaceChildren();
       const scan = scans.get(studentId);
       if (scan) {
@@ -466,6 +530,7 @@ export async function render({ root, api, h, notify }) {
       if (publishing && reason.value.trim()) body.reason = reason.value.trim();
       saving = true;
       fieldset.disabled = back.disabled = true;
+      saveStatus.textContent = publishing ? 'Publishing attendance…' : 'Saving draft…';
       try {
         session = await api(`/api/sessions/${session.id}`, { method: 'PUT', body });
         photoCorners = session.photoCorners;
@@ -495,9 +560,9 @@ export async function render({ root, api, h, notify }) {
       }, ...Object.entries(markLabels).map(([value, label]) => h('option', { value }, label)));
       select.disabled = cancelled;
       const review = h('div', { className: 'teacher-row-review' });
-      rows.set(id, { select, review });
-      tbody.append(h('tr', {}, h('td', {}, rollNumber), h('th', { scope: 'row' }, name),
-        h('td', {}, select, review)));
+      const row = h('tr', {}, h('td', {}, rollNumber), h('th', { scope: 'row' }, name), h('td', {}, select, review));
+      rows.set(id, { select, review, row });
+      tbody.append(row);
       updateRow(id);
     }
     reason.addEventListener('input', updateProgress);
@@ -665,25 +730,26 @@ export async function render({ root, api, h, notify }) {
     const rosterSection = h('section', { className: 'panel teacher-roster' },
       h('div', { className: 'section-heading' }, h('h2', {}, cancelled ? 'Attendance' : 'Attendance entry'),
         !cancelled && session.roster.length ? markUnmarked : null),
-      progress,
+      h('div', { className: 'teacher-roster-progress' }, progress, meter), tally,
     );
     if (session.roster.length) {
-      rosterSection.append(h('div', { className: 'table-wrap', tabindex: '0', 'aria-label': 'Student attendance marks' }, h('table', {},
+      rosterSection.append(h('div', { className: 'filters teacher-roster-filters' },
+        h('label', {}, 'Search roster', searchRoster), h('label', {}, 'Show roster rows', filterMark)), rosterResult,
+        h('div', { className: 'table-wrap', tabindex: '0', 'aria-label': 'Student attendance marks' }, h('table', {},
         h('thead', {}, h('tr', {}, ...['Roll number', 'Student', 'Mark'].map(label => h('th', { scope: 'col' }, label)))),
         tbody,
-      )));
+      )), emptyRoster);
     } else {
       rosterSection.append(h('p', {}, 'This session has no students on its roster.'));
     }
-    if (canScan && !cancelled) fieldset.append(scanPanel);
-    if (!canScan && !cancelled && session.roster.length) fieldset.append(h('p', { className: 'muted' },
-      `Register scanning supports up to ${maxRows} students. Enter attendance in the roster below.`));
-    fieldset.append(attached, rosterSection);
-    if (!cancelled) fieldset.append(reasonField, h('div', { className: 'actions editor-actions' }, draft, publish));
+    fieldset.append(h('div', { className: 'teacher-editor-layout' }, rosterSection, h('aside', { className: 'teacher-editor-tools' },
+      canScan && !cancelled && scanPanel, !canScan && !cancelled && session.roster.length ? h('p', { className: 'muted' },
+        `Register scanning supports up to ${maxRows} students. Enter attendance in the roster.`) : null, attached, history)));
+    if (!cancelled) fieldset.append(reasonField, h('div', { className: 'actions editor-actions' }, saveStatus, draft, publish));
     updateDetails();
     const heading = h('h2', { tabindex: '-1' }, session.subject);
     view.replaceChildren(back, h('div', { className: 'teacher-editor-heading' },
-      h('div', {}, heading, h('p', { className: 'muted' }, sessionCaption(session))), state), fieldset, history);
+      h('div', {}, heading, h('p', { className: 'muted' }, sessionCaption(session))), state), fieldset);
     heading.focus();
     if (canScan && photo && photoCorners) {
       const savedPhoto = photo;
