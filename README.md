@@ -10,6 +10,8 @@ Local attendance pilot with student, teacher, and administrator portals. It runs
 
 The database and demo passwords are local files ignored by Git. Use the demo accounts with sample data for this pilot. The server binds to the loopback address. Browser cookies are scoped by hostname, so use a separate browser profile if you also visit untrusted services on the same loopback hostname.
 
+Set `CCE_HOLIDAYS` before starting the server to show official holidays on student calendars. Use a comma-separated list of dates in `YYYY-MM-DD` format.
+
 ## Try an attendance session
 
 1. Sign in as `admin`. Schedule the seeded Data Structures assignment for a date and period. To try another roster, upload an Excel `.xlsx` or CSV file whose first row has `roll_number` and `name` headers. Format roll numbers as text in Excel to keep leading zeros.

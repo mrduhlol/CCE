@@ -1,128 +1,397 @@
+import { attendanceRequirement, attendanceSemesters, attendanceStanding, attendanceTimeline, dayNumber, localToday,
+  minimumAttendance, percentage, semesterFor, statuses, studentCharts, subjectKey } from './student-chart.mjs';
+import { sampleAttendance } from './student-demo.mjs';
+
+const dayMs = 86_400_000;
+const classDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' });
+const fullDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeZone: 'UTC' });
+const calendarMonthName = new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric', timeZone: 'UTC' });
+
+function monthStart(day, offset = 0) {
+  const date = new Date(day * dayMs);
+  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + offset, 1) / dayMs;
+}
+
 function sessionLabel(item) {
   return `${item.subject}, ${item.date}, period ${item.period}`;
 }
 
-const subjectKey = subject => subject.toLowerCase();
+function subjectDetails({ h, subject, timeline, semester, required, holidays, requestControl, onBack }) {
+  const days = new Map();
+  const counts = { present: 0, absent: 0, excused: 0, pending: 0 };
+  for (const day of timeline.orderedDays) {
+    const records = timeline.dates.get(day).filter(item => subjectKey(item.subject) === subject.key);
+    if (!records.length) continue;
+    records.sort((first, second) => first.period - second.period);
+    for (const record of records) counts[record.status]++;
+    days.set(day, records);
+  }
+  const { label: standing, state, guidance } = attendanceRequirement(subject, required);
+  const heading = h('h2', { tabindex: '-1', id: 'subject-detail-heading' }, subject.subject);
+  const calendarMonth = h('h3', { id: 'subject-calendar-month', 'aria-live': 'polite' });
+  const monthlyTotals = h('p', { className: 'student-monthly-totals muted', 'aria-live': 'polite' });
+  const dates = h('div', { className: 'student-calendar-grid', role: 'group', 'aria-labelledby': 'subject-calendar-month' });
+  const dateHeading = h('h3', { id: 'subject-date-heading', 'aria-live': 'polite' }, 'Class records');
+  const records = h('div', {});
+  const minMonth = monthStart(semester.start);
+  const holidayDays = new Set(holidays.map(dayNumber).filter(day => day >= semester.start && day <= semester.end));
+  const maxMonth = monthStart(Math.max(timeline.today, ...holidayDays));
+  const classDays = [...days.keys()];
+  const calendarDays = [...new Set([...classDays, ...holidayDays])].sort((first, second) => first - second);
+  const missedDays = new Set(classDays.filter(day => days.get(day).some(record => record.status === 'absent')));
+  const latestMissedDay = [...missedDays].at(-1);
+  let month = monthStart(classDays.at(-1) ?? timeline.today);
+  let activeDay;
+  let missedOnly = false;
+  const missedFilter = h('button', { type: 'button', className: 'student-missed-filter', 'aria-pressed': 'false',
+    onclick: () => {
+      missedOnly = !missedOnly;
+      missedFilter.setAttribute('aria-pressed', String(missedOnly));
+      showMonth(activeDay);
+    } }, 'Missed only');
+  const previous = h('button', { type: 'button', 'aria-label': 'Previous month', onclick: () => changeMonth(-1) },
+    h('span', { className: 'student-chevron', 'aria-hidden': 'true' }));
+  const next = h('button', { type: 'button', 'aria-label': 'Next month', onclick: () => changeMonth(1) },
+    h('span', { className: 'student-chevron', 'aria-hidden': 'true' }));
 
-export async function render({ root, api, h, notify }) {
-  const announce = typeof notify === 'function' ? notify : () => {};
-  try {
-    const [data, requests] = await Promise.all([api('/api/student'), api('/api/corrections')]);
-    const subjects = Array.isArray(data.subjects) ? data.subjects : [];
-    const missed = Array.isArray(data.missed) ? data.missed : [];
-    const pending = Array.isArray(data.pending) ? data.pending : [];
-    const excused = Array.isArray(data.excused) ? data.excused : [];
-    const required = Number(data.cutoff);
-    const meetsCutoff = data.overall.held && data.overall.percent >= required;
-    const totals = [
-      ['Attended', data.overall.attended],
-      ['Missed', missed.length],
-      ['Excused', excused.length],
-      ['Awaiting publication', pending.length],
-    ];
-    const options = new Map();
-    for (const { subject } of [...subjects, ...missed, ...pending, ...excused]) {
-      const key = subjectKey(subject);
-      if (!options.has(key)) options.set(key, subject);
+  function showDay(day, selected) {
+    activeDay = day;
+    dates.querySelector('[aria-pressed="true"]')?.setAttribute('aria-pressed', 'false');
+    selected?.setAttribute('aria-pressed', 'true');
+    dateHeading.textContent = day === undefined ? 'Class records' : classDate.format(day * dayMs);
+    const daily = days.get(day);
+    records.replaceChildren(daily ? h('ul', { className: 'student-day-list' },
+      daily.map(item => h('li', { className: 'student-missed-class' },
+        h('div', { className: 'student-missed-class-info' }, h('strong', {}, `Period ${item.period}`),
+          h('p', { className: 'student-record-status', 'data-status': item.status }, statuses[item.status])),
+        requestControl(item, true)))) :
+      holidayDays.has(day) ? h('span', { className: 'student-day-holiday', 'data-status': 'holiday' }, 'Holiday') :
+        h('p', { className: 'muted' }, missedOnly ? 'No missed classes this month.' : 'No classes recorded for this month.'));
+  }
+
+  function changeMonth(offset) {
+    month = monthStart(month, offset);
+    showMonth();
+    if (offset < 0 && previous.disabled) next.focus();
+    if (offset > 0 && next.disabled) previous.focus();
+  }
+
+  function showMonth(selectedDay) {
+    calendarMonth.textContent = calendarMonthName.format(month * dayMs);
+    previous.disabled = month <= minMonth;
+    next.disabled = month >= maxMonth;
+    const following = monthStart(month, 1);
+    const visibleDays = calendarDays.filter(day => day >= month && day < following && (!missedOnly || missedDays.has(day)));
+    const displayedDay = visibleDays.includes(selectedDay) ? selectedDay : visibleDays.at(-1);
+    const monthCounts = { present: 0, absent: 0, excused: 0, pending: 0 };
+    for (const day of classDays) {
+      if (day < month || day >= following) continue;
+      for (const record of days.get(day)) monthCounts[record.status]++;
     }
-    const filter = h('select', { id: 'record-subject' }, h('option', { value: '' }, 'All subjects'),
-      [...options].map(([value, subject]) => h('option', { value }, subject)));
-    const requestList = h('ul', { className: 'record-list' });
-    function showRequests() {
-      requestList.replaceChildren(...(requests.length ? requests.map(item => h('li', {},
-        h('strong', {}, sessionLabel(item)), h('p', {}, item.state === 'pending' ? 'Pending' :
-          item.state === 'approved' ? 'Approved' : 'Declined'),
-        item.decisionReason ? h('p', {}, item.decisionReason) : null,
-      )) : [h('li', {}, 'No correction requests.')]));
-    }
-    function requestControl(item) {
-      if (requests.some(entry => entry.sessionId === item.sessionId && entry.state === 'pending')) {
-        return h('span', { className: 'badge' }, 'Correction pending');
+    monthlyTotals.textContent = Object.entries(monthCounts)
+      .filter(([status, count]) => status !== 'pending' || count)
+      .map(([status, count]) => `${count} ${status === 'pending' ? 'pending' : statuses[status].toLowerCase()}`)
+      .join(' · ');
+    const firstWeekday = (new Date(month * dayMs).getUTCDay() + 6) % 7;
+    const cells = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(label =>
+      h('span', { className: 'student-calendar-weekday', 'aria-hidden': 'true' }, label));
+    for (let index = 0; index < firstWeekday; index++) cells.push(h('span', { 'aria-hidden': 'true' }));
+    let selected;
+    for (let day = month; day < following; day++) {
+      const number = day - month + 1;
+      const daily = days.get(day);
+      if (!visibleDays.includes(day)) {
+        cells.push(h('span', { className: 'student-calendar-day', 'aria-hidden': 'true' }, number));
+        continue;
       }
-      const reason = h('textarea', { required: true, rows: 2, maxlength: 750 });
-      const submit = h('button', { type: 'submit' }, 'Send request');
-      const details = h('details', {}, h('summary', {}, 'Request a correction'),
-        h('form', { onsubmit: async event => {
-          event.preventDefault();
-          submit.disabled = true;
-          try {
-            const result = await api('/api/corrections', { method: 'POST',
-              body: { sessionId: item.sessionId, reason: reason.value } });
-            requests.unshift({ ...item, ...result });
-            const state = h('span', { className: 'badge', tabindex: '-1' }, 'Correction pending');
-            details.replaceWith(state);
-            state.focus();
-            showRequests();
-            notify('Correction request sent.');
-          } catch (error) {
-            notify(error.message, 'error');
-          } finally {
-            submit.disabled = false;
+      const state = daily ? ['absent', 'pending', 'excused', 'present'].find(status =>
+        daily.some(item => item.status === status)) : 'holiday';
+      const notes = daily ? daily.map(item => `Period ${item.period} ${statuses[item.status].toLowerCase()}`).join(', ') : 'Holiday';
+      const label = `${fullDate.format(day * dayMs)}. ${notes}`;
+      const button = h('button', { type: 'button', className: 'student-calendar-day', 'data-status': state,
+        'aria-label': label, 'aria-pressed': 'false', onclick: event => showDay(day, event.currentTarget) }, number);
+      if (day === displayedDay) selected = button;
+      cells.push(button);
+    }
+    dates.replaceChildren(...cells);
+    showDay(displayedDay, selected);
+    return selected;
+  }
+
+  showMonth();
+  return h('section', { className: 'student-subject-detail', 'aria-labelledby': 'subject-detail-heading' },
+    h('button', { type: 'button', className: 'student-detail-back', onclick: onBack },
+      h('span', { className: 'student-chevron', 'aria-hidden': 'true' }), 'Back to overview'),
+    h('div', { className: 'student-subject-detail-summary' },
+      h('div', { className: 'student-subject-detail-header' },
+        h('div', {}, heading, h('p', { className: 'muted' }, semester.label),
+          h('p', { className: 'muted' }, `${required}% college requirement · ${minimumAttendance}% minimum`)),
+        h('p', { className: 'student-detail-standing', 'data-state': state },
+          h('strong', {}, subject.held ? percentage(100 * subject.attended / subject.held) : '—'), standing)),
+      h('dl', { className: 'student-detail-totals', 'aria-label': 'Subject attendance totals' },
+        Object.entries(counts).map(([status, count]) => h('div', { 'data-status': status },
+          h('dt', {}, status === 'pending' ? 'Pending' : statuses[status]), h('dd', {}, count)))),
+      guidance && h('p', { className: 'student-recovery' }, guidance)),
+    h('div', { className: 'student-subject-detail-body' },
+      h('section', { className: 'student-subject-calendar', 'aria-labelledby': 'subject-calendar-month' },
+        h('div', { className: 'student-calendar-heading' },
+          calendarMonth, h('div', { className: 'student-calendar-navigation' }, previous, next)),
+        h('div', { className: 'student-calendar-options' }, monthlyTotals, missedFilter), dates,
+        h('ul', { className: 'student-calendar-legend', 'aria-label': 'Attendance colors' },
+          Object.entries({ ...statuses, holiday: 'Holiday' }).map(([status, label]) => h('li', { 'data-status': status }, label)))),
+      h('section', { className: 'student-subject-day-records', 'aria-labelledby': 'subject-date-heading' },
+        dateHeading, records,
+        latestMissedDay !== undefined && h('button', { type: 'button', className: 'student-last-missed', onclick: () => {
+          month = monthStart(latestMissedDay);
+          showMonth(latestMissedDay)?.focus();
+        } }, 'Latest missed class'))),
+    subject.publishedAt !== null && h('p', { className: 'student-detail-published muted' },
+      `Last published ${classDate.format(subject.publishedAt)}`));
+}
+
+function renderSemester({ h, data, semester, today, current, requests, readOnly, submitting, saveCorrection, notify, signal, refresh }) {
+  const inSemester = item => {
+    const date = dayNumber(item.date);
+    return date >= semester.start && date <= semester.end;
+  };
+  const history = data.history.filter(inSemester);
+  const missed = history.filter(item => item.status === 'absent')
+    .sort((first, second) => dayNumber(second.date) - dayNumber(first.date) || first.period - second.period);
+  const pending = history.filter(item => item.status === 'pending');
+  const excused = history.filter(item => item.status === 'excused');
+  const required = Number(data.cutoff);
+  const through = Math.min(today, semester.end);
+  const timeline = attendanceTimeline(history, current ? data.assignedSubjects : [], through);
+  const { overall, subjects } = timeline;
+  const overallStanding = attendanceRequirement(overall, required);
+  const belowCount = subjects.filter(subject => attendanceStanding(subject, required).below).length;
+  const belowMinimumCount = subjects.filter(subject => attendanceStanding(subject, minimumAttendance).below).length;
+  const totals = [
+    ['Attended', overall.attended],
+    ['Missed', missed.filter(item => dayNumber(item.date) <= through).length],
+    ['Excused', excused.filter(item => dayNumber(item.date) <= through).length],
+    ['Awaiting publication', pending.length],
+  ];
+  const filter = h('select', { id: 'record-subject' }, h('option', { value: '' }, 'All subjects'),
+    subjects.map(({ key, subject }) => h('option', { value: key }, subject)));
+  const requestList = h('ul', { className: 'record-list' });
+  const semesterView = h('div', {});
+  const dashboard = h('div', { className: 'student-view' });
+  function openSubject(subject, trigger) {
+    const subjectPanel = subjectDetails({ h, subject, timeline, semester, required, holidays: data.holidays ?? [],
+      requestControl, onBack: () => {
+        subjectPanel.remove();
+        dashboard.hidden = false;
+        trigger.focus();
+      } });
+    dashboard.hidden = true;
+    semesterView.append(subjectPanel);
+    subjectPanel.querySelector('h2').focus();
+  }
+
+  function showRequests() {
+    const entries = requests.filter(inSemester);
+    requestList.replaceChildren(...(entries.length ? entries.map(item => h('li', {},
+      h('strong', {}, sessionLabel(item)), h('p', {}, item.state === 'pending' ? 'Pending' :
+        item.state === 'approved' ? 'Approved' : 'Declined'),
+      item.decisionReason ? h('p', {}, item.decisionReason) : null,
+    )) : [h('li', {}, 'No correction requests.')]));
+  }
+
+  function correctionStatus(request, withReason) {
+    const states = { pending: ['Pending', 'in_review'], approved: ['Approved', 'published'], declined: ['Declined', 'cancelled'] };
+    const [label, badgeState] = states[request.state];
+    const badge = h('span', { className: 'badge', 'data-state': badgeState }, `Correction ${label.toLowerCase()}`);
+    return withReason && request.decisionReason ? h('div', { className: 'student-correction-status' }, badge,
+      h('p', { className: 'muted' }, request.decisionReason)) : badge;
+  }
+
+  function requestControl(item, showDecision = false) {
+    if (readOnly) return null;
+    const request = requests.find(entry => entry.sessionId === item.sessionId);
+    const status = request && (showDecision || request.state === 'pending') ? correctionStatus(request, showDecision) : null;
+    if (item.status !== 'absent' || request?.state === 'pending') return status;
+    const reason = h('textarea', { required: true, rows: 2, maxlength: 750 });
+    const submit = h('button', { type: 'submit', disabled: submitting.has(item.sessionId) }, 'Send request');
+    const matchingControls = `[data-correction-session="${CSS.escape(String(item.sessionId))}"]`;
+    const details = h('details', {}, h('summary', {}, 'Request a correction'),
+      h('form', { onsubmit: async event => {
+        event.preventDefault();
+        if (submitting.has(item.sessionId)) return;
+        submit.disabled = true;
+        try {
+          await saveCorrection(item, reason.value);
+          if (signal.aborted) return;
+          for (const control of semesterView.querySelectorAll(matchingControls)) {
+            const state = correctionStatus({ state: 'pending' }, false);
+            state.tabIndex = -1;
+            const focused = control.contains(document.activeElement);
+            control.replaceWith(state);
+            if (focused) state.focus();
           }
-        } }, h('label', {}, 'What should the teacher check?', reason), submit));
-      return details;
-    }
-
-    const missedList = h('ul', { 'data-list': 'missed' }, ...(missed.length
-      ? missed.map(item => h('li', { 'data-subject': item.subject }, sessionLabel(item), requestControl(item)))
-      : [h('li', {}, 'No missed sessions.') ]));
-    const pendingList = h('ul', { 'data-list': 'pending' }, ...(pending.length
-      ? pending.map(item => h('li', { 'data-subject': item.subject }, sessionLabel(item)))
-      : [h('li', {}, 'No pending sessions.') ]));
-    const excusedList = h('ul', { 'data-list': 'excused' }, ...(excused.length
-      ? excused.map(item => h('li', { 'data-subject': item.subject }, sessionLabel(item)))
-      : [h('li', {}, 'No excused classes.')]));
-
-    filter.addEventListener('change', () => {
-      for (const list of [missedList, pendingList, excusedList]) {
-        list.querySelector('[data-filter-empty]')?.remove();
-        const rows = [...list.querySelectorAll('[data-subject]')];
-        for (const row of rows) row.hidden = Boolean(filter.value && subjectKey(row.dataset.subject) !== filter.value);
-        if (rows.length && rows.every(row => row.hidden)) {
-          list.append(h('li', { 'data-filter-empty': '', className: 'muted' }, 'No classes for this subject.'));
+          showRequests();
+          notify('Correction request sent.');
+        } catch (error) {
+          if (!signal.aborted) notify(error.message, 'error');
+        } finally {
+          if (signal.aborted) refresh();
+          else for (const button of semesterView.querySelectorAll(`${matchingControls} button[type="submit"]`)) {
+            button.disabled = false;
+          }
         }
-      }
-    });
+      } }, h('label', {}, 'What should the teacher check?', reason), submit));
+    const control = showDecision ? h('div', { className: 'student-correction-status' }, status, details) : details;
+    control.dataset.correctionSession = String(item.sessionId);
+    return control;
+  }
 
-    const page = h('div', { className: 'student-view' },
-      h('section', { className: 'student-overview', 'aria-labelledby': 'overall-heading' },
-        h('h2', { id: 'overall-heading' }, 'Overall attendance'),
-        h('p', { className: 'attendance-total' }, data.overall.held ? `${data.overall.percent}%` : '—'),
-        h('p', {}, data.overall.held ? `${data.overall.attended} of ${data.overall.held} ${data.overall.held === 1 ? 'class' : 'classes'} attended` : 'No counted classes yet.'),
-        h('p', {}, `Required cutoff: ${required}%`),
-        data.overall.held ? h('div', { className: 'attendance-meter' },
-          h('progress', { max: 100, value: data.overall.percent, 'aria-label': 'Overall attendance percentage' }),
-          h('p', {}, meetsCutoff ? 'Meets the attendance cutoff' : 'Below the attendance cutoff')) : null),
+  const missedRows = new Map(missed.map(item => [item.sessionId,
+    h('li', { className: 'student-missed-class', 'data-subject': item.subject, tabindex: '-1' },
+      h('div', { className: 'student-missed-class-info' }, h('strong', {}, item.subject),
+        h('p', { className: 'muted' }, h('time', { datetime: item.date }, classDate.format(dayNumber(item.date) * dayMs)),
+          ` · Period ${item.period}`)),
+      requestControl(item))]));
+  const missedList = h('ul', { className: 'student-missed-list', 'data-list': 'missed' }, ...(missed.length
+    ? missedRows.values() : [h('li', { className: 'muted' }, 'No missed classes this semester.')]));
+  const pendingList = h('ul', { 'data-list': 'pending' }, ...(pending.length
+    ? pending.map(item => h('li', { 'data-subject': item.subject }, sessionLabel(item)))
+    : [h('li', {}, 'No pending sessions.')]));
+  const excusedList = h('ul', { 'data-list': 'excused' }, ...(excused.length
+    ? excused.map(item => h('li', { 'data-subject': item.subject }, sessionLabel(item)))
+    : [h('li', {}, 'No excused classes.')]));
+
+  filter.addEventListener('change', () => {
+    for (const list of [missedList, pendingList, excusedList]) {
+      list.querySelector('[data-filter-empty]')?.remove();
+      const rows = [...list.querySelectorAll('[data-subject]')];
+      for (const row of rows) row.hidden = Boolean(filter.value && subjectKey(row.dataset.subject) !== filter.value);
+      if (rows.length && rows.every(row => row.hidden)) {
+        list.append(h('li', { 'data-filter-empty': '', className: 'muted' },
+          list === missedList ? 'No missed classes for this subject.' : 'No classes for this subject.'));
+      }
+    }
+  });
+
+  const { overview, cards } = studentCharts({ h, timeline, cutoff: required, semesterStart: semester.start, current, signal,
+    onSubject: openSubject,
+    onMissed: record => {
+      const row = missedRows.get(record.sessionId);
+      if (!row) return;
+      filter.value = subjectKey(record.subject);
+      filter.dispatchEvent(new Event('change'));
+      const details = row.querySelector('details');
+      if (details) details.open = true;
+      (details ? details.querySelector('summary') : row).focus({ preventScroll: true });
+      row.scrollIntoView({ block: 'center' });
+    } });
+
+  const summary = (label, value, description, state) => h('div', { className: 'student-summary-metric', 'data-state': state },
+    typeof label === 'string' ? h('p', { className: 'student-summary-label' }, label) : label,
+    h('p', { className: 'student-summary-number' }, value), h('p', { className: 'student-summary-note' }, description));
+
+  showRequests();
+  dashboard.append(
+    h('section', { className: 'student-overview', 'aria-labelledby': 'overall-heading' },
+      h('div', { className: 'student-summary' },
+        summary(h('h2', { id: 'overall-heading' }, 'Overall attendance'),
+          overall.held ? percentage(100 * overall.attended / overall.held) : '—',
+          overall.held ? `${overall.attended} of ${overall.held} attended · ${overallStanding.label}` :
+            'No counted classes yet.'),
+        summary('College requirement', `${required}%`, `${minimumAttendance}% minimum requirement`),
+        summary('Subjects below college requirement', String(belowCount),
+          `${belowMinimumCount} below the minimum`, belowCount || belowMinimumCount ? 'below' : null))),
+    overview,
+    h('section', { className: 'student-subject-section', 'aria-labelledby': 'subjects-heading' },
+      h('h2', { id: 'subjects-heading' }, 'By subject'),
+      subjects.length ? cards : h('p', { className: 'muted' }, 'No subjects in this semester.')),
+    h('section', { className: 'student-records', 'aria-labelledby': 'records-heading' },
+      h('h2', { id: 'records-heading' }, 'Class records'),
       h('dl', { className: 'student-counts', 'aria-label': 'Classes by attendance status' },
         totals.map(([label, value]) => h('div', {}, h('dt', {}, label), h('dd', {}, value)))),
-      h('section', { 'aria-labelledby': 'subjects-heading' },
-        h('h2', { id: 'subjects-heading' }, 'By subject'),
-        subjects.length ? h('ul', { className: 'record-list' }, ...subjects.map(item => h('li', { className: 'subject-record' },
-          h('button', { type: 'button', className: 'subject-link', onclick: () => {
-            filter.value = subjectKey(item.subject);
-            filter.dispatchEvent(new Event('change'));
-            filter.focus();
-          } }, item.subject),
-          h('p', { className: 'subject-percent' }, item.held ? `${item.percent}%` : '—'),
-          h('p', {}, `${item.attended} of ${item.held} attended`),
-          h('p', { className: 'badge', 'data-state': item.held && item.percent < data.cutoff ? 'in_review' : 'neutral' },
-            !item.held ? 'No counted classes' : item.percent < data.cutoff ? 'Below cutoff' : 'Meets cutoff'))))
-          : h('p', {}, 'No published attendance by subject yet.')),
-      h('section', { 'aria-labelledby': 'records-heading' },
-        h('h2', { id: 'records-heading' }, 'Session records'),
-        h('label', { htmlFor: 'record-subject' }, 'Filter by subject', filter),
-        h('h3', {}, 'Missed sessions'), missedList,
-        h('h3', {}, 'Awaiting publication'), pendingList,
-        h('h3', {}, 'Excused classes'), excusedList,
-        h('h3', {}, 'Correction requests'), requestList));
-    showRequests();
-    if (root?.replaceChildren) root.replaceChildren(page);
+      h('label', { htmlFor: 'record-subject' }, 'Filter by subject', filter),
+      h('h3', {}, 'Missed classes'), missedList,
+      h('h3', {}, 'Awaiting publication'), pendingList,
+      h('h3', {}, 'Excused classes'), excusedList,
+      ...(readOnly ? [] : [h('h3', {}, 'Correction requests'), requestList])));
+  semesterView.append(dashboard);
+  return semesterView;
+}
+
+export async function render({ root, api, h, notify = () => {}, signal }) {
+  try {
+    const [data, requests] = await Promise.all([api('/api/student'), api('/api/corrections')]);
+    if (signal?.aborted) return;
+    const today = localToday();
+    const current = semesterFor(today);
+    const realTerms = attendanceSemesters(data.history, current);
+    const submitting = new Set();
+    let sample;
+    let sampleTerms;
+    let showingSample = false;
+    let realStart = current.start;
+    let sampleStart;
+    let view;
+
+    async function saveCorrection(item, reason) {
+      submitting.add(item.sessionId);
+      try {
+        const result = await api('/api/corrections', { method: 'POST', body: { sessionId: item.sessionId, reason } });
+        requests.unshift({ ...item, ...result });
+      } finally {
+        submitting.delete(item.sessionId);
+      }
+    }
+
+    const selector = h('select', { id: 'student-semester', onchange: () => {
+      if (showingSample) sampleStart = Number(selector.value);
+      else realStart = Number(selector.value);
+      notify();
+      refresh();
+    } });
+    const demo = data.canViewDemo && h('button', { type: 'button', onclick: () => {
+      showingSample = !showingSample;
+      if (showingSample && !sample) {
+        sample = sampleAttendance(today, data.cutoff);
+        sampleTerms = attendanceSemesters(sample.history, current);
+        sampleStart = today - current.start < 14 ? sampleTerms[1].start : current.start;
+      }
+      notify();
+      refresh(true);
+    } }, 'View sample attendance');
+    const sampleNotice = h('p', { className: 'student-sample-notice', role: 'status', hidden: true },
+      'Sample attendance is view-only.');
+    const dashboard = h('div', { className: 'student-semester-content' });
+
+    function refresh(updateOptions = false) {
+      if (signal?.aborted) return;
+      const terms = showingSample ? sampleTerms : realTerms;
+      const start = showingSample ? sampleStart : realStart;
+      const term = terms.find(item => item.start === start) ?? current;
+      if (updateOptions) {
+        selector.replaceChildren(...terms.map(item => h('option', { value: item.start },
+          `${item.label}${item.start === current.start ? ' · Current' : ''}`)));
+        if (demo) demo.textContent = showingSample ? 'Back to my attendance' : 'View sample attendance';
+        sampleNotice.hidden = !showingSample;
+      }
+      selector.value = String(term.start);
+      view?.abort();
+      view = new AbortController();
+      dashboard.replaceChildren(renderSemester({ h, data: showingSample ? sample : data, semester: term,
+        today, current: term.start === current.start, requests: showingSample ? [] : requests,
+        readOnly: showingSample, submitting, saveCorrection, notify, signal: view.signal, refresh }));
+    }
+
+    signal?.addEventListener('abort', () => view?.abort(), { once: true });
+    const page = h('div', { className: 'student-dashboard' }, h('div', { className: 'student-toolbar' },
+      h('label', { htmlFor: 'student-semester' }, 'Semester', selector), demo), sampleNotice, dashboard);
+    refresh(true);
+    root.replaceChildren(page);
     return page;
   } catch (error) {
-    announce(error?.message ?? 'Unable to load attendance.');
-    const message = h('main', { 'data-page': 'student' }, h('h1', {}, 'Attendance'),
-      h('p', { role: 'alert' }, 'Attendance could not be loaded. Please try again.'));
-    if (root?.replaceChildren) root.replaceChildren(message);
+    if (signal?.aborted) return;
+    notify(error?.message ?? 'Unable to load attendance.', 'error');
+    const message = h('p', { role: 'alert' }, 'Attendance could not be loaded. Please try again.');
+    root.replaceChildren(message);
     return message;
   }
 }

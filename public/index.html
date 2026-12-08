@@ -4,50 +4,64 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Manage college attendance from a paper register or enter marks directly, then check attendance by class and subject.">
-  <meta name="theme-color" content="#172d65">
+  <meta name="theme-color" content="#f4f7fa">
   <title>CCE Attendance</title>
-  <link rel="stylesheet" href="/style.css">
-  <script type="module" src="/app.mjs"></script>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./app.mjs"></script>
 </head>
-<body>
-  <header class="site-header">
+<body data-portal="landing">
+  <header class="site-header" hidden>
     <div class="site-header-inner">
-      <a class="wordmark" href="/" aria-label="CCE Attendance home"><span class="wordmark-mark" aria-hidden="true"></span>CCE Attendance</a>
+      <a class="wordmark" href="/" aria-label="CCE Attendance home">
+        <img class="wordmark-crest" src="./cce-crest.png" alt="" width="252" height="366">
+        <span>CCE Attendance</span>
+      </a>
       <button id="logout" type="button" hidden>Sign out</button>
     </div>
   </header>
   <main class="site-main">
     <p id="notice" class="notice" role="status" aria-live="polite" hidden></p>
-    <section id="landing" aria-labelledby="landing-title">
-      <div class="landing-copy">
-        <div class="landing-message">
-          <h1 id="landing-title">Every class on record.</h1>
-          <p class="landing-intro">From the classroom register to each student’s attendance record.</p>
+    <section id="landing" aria-labelledby="sign-in-title">
+      <div class="login-panel">
+        <div class="login-content">
+          <img class="login-crest" src="./cce-crest.png" alt="Cauvery College of Engineering, Dr. Chandrashekar Foundation" width="252" height="366">
+          <h1 id="sign-in-title">Sign in</h1>
+          <p class="login-intro">Use the account assigned by your college.</p>
+          <form id="login-form" method="post" action="/api/login">
+            <div>
+              <label for="username">Username</label>
+              <input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+            </div>
+            <div>
+              <label for="password">Password</label>
+              <div class="login-password">
+                <input id="password" name="password" type="password" autocomplete="current-password" required>
+                <button id="password-toggle" type="button" aria-label="Show password" aria-controls="password" hidden>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" width="20" height="20" aria-hidden="true">
+                    <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z" />
+                    <circle cx="12" cy="12" r="2.5" />
+                    <path class="password-slash" d="m4 4 16 16" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+            <p id="login-notice" class="login-notice" role="alert"></p>
+            <button type="submit" class="login-submit">Sign in</button>
+          </form>
+          <noscript>This app needs JavaScript to sign in and open your portal.</noscript>
         </div>
-        <figure class="register-preview" aria-label="Example of a class register">
-          <figcaption><span>Class register</span><span>Example</span></figcaption>
-          <table>
-            <thead><tr><th scope="col">Roll no.</th><th scope="col">Present</th><th scope="col">Absent</th></tr></thead>
-            <tbody>
-              <tr><th scope="row">021</th><td class="example-mark">✓</td><td>—</td></tr>
-              <tr><th scope="row">022</th><td>—</td><td class="example-absence">✓</td></tr>
-              <tr><th scope="row">023</th><td class="example-mark">✓</td><td>—</td></tr>
-            </tbody>
-          </table>
-        </figure>
+        <details class="login-support">
+          <summary>Need help signing in?</summary>
+          <p>Contact your college office for help with your account.</p>
+        </details>
       </div>
-      <section class="login-panel" aria-labelledby="sign-in-title">
-        <h2 id="sign-in-title">Sign in</h2>
-        <p class="login-help">Use the account assigned by your college.</p>
-        <form id="login-form" method="post" action="/api/login">
-          <label for="username">Username</label>
-          <input id="username" name="username" autocomplete="username" required>
-          <label for="password">Password</label>
-          <input id="password" name="password" type="password" autocomplete="current-password" required>
-          <button type="submit" class="primary">Sign in</button>
-        </form>
-        <noscript>This app needs JavaScript to sign in and open your portal.</noscript>
-      </section>
+      <div class="login-welcome">
+        <div class="login-welcome-copy">
+          <p class="login-welcome-title"><strong>Welcome to the</strong> student portal.</p>
+          <p class="login-welcome-description">View your attendance and class records.</p>
+        </div>
+        <img class="login-illustration" src="./student-portal.webp" width="1300" height="975" alt="">
+      </div>
     </section>
     <section id="workspace" aria-labelledby="portal-title" hidden>
       <aside class="workspace-rail">

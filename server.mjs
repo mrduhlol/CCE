@@ -15,7 +15,12 @@ const assets = new Map([
   ['/admin.mjs', ['admin.mjs', 'text/javascript; charset=utf-8']],
   ['/teacher.mjs', ['teacher.mjs', 'text/javascript; charset=utf-8']],
   ['/student.mjs', ['student.mjs', 'text/javascript; charset=utf-8']],
+  ['/student-chart.mjs', ['student-chart.mjs', 'text/javascript; charset=utf-8']],
+  ['/student-demo.mjs', ['student-demo.mjs', 'text/javascript; charset=utf-8']],
   ['/style.css', ['style.css', 'text/css; charset=utf-8']],
+  ['/cce-crest.png', ['cce-crest.png', 'image/png']],
+  ['/student-portal.webp', ['student-portal.webp', 'image/webp']],
+  ['/manrope.woff2', ['manrope.woff2', 'font/woff2']],
 ]);
 
 function fail(status, message) {
@@ -105,7 +110,7 @@ function localDemoPasswords(file) {
   return JSON.parse(readFileSync(file, 'utf8'));
 }
 
-export function createApp({ database = ':memory:', seedDemo = true, demoPasswords } = {}) {
+export function createApp({ database = ':memory:', seedDemo = true, demoPasswords, holidays = [] } = {}) {
   if (database !== ':memory:') mkdirSync(dirname(database), { recursive: true });
   const db = new DatabaseSync(database);
   db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;');
@@ -114,6 +119,14 @@ export function createApp({ database = ':memory:', seedDemo = true, demoPassword
   const auth = createAuth(db);
   const passwords = demoPasswords ?? newPasswords();
   const credentials = seedDemo && prepareDemo(db, auth, attendance, passwords) ? passwords : null;
+  const demoStudent = seedDemo && db.prepare(`
+    SELECT a.id FROM accounts a
+    JOIN attendance_students st ON st.id = a.student_id
+    JOIN attendance_sections sec ON sec.id = st.section_id
+    WHERE a.username = 'student' AND a.role = 'student' AND st.roll_number = '001'
+      AND sec.name = 'Computer Science A'
+      AND EXISTS (SELECT 1 FROM local_settings WHERE key = 'demo-ready')
+  `).get();
 
   const server = createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -156,7 +169,7 @@ export function createApp({ database = ':memory:', seedDemo = true, demoPassword
       }
       if (method === 'GET' && path === '/api/student') {
         requireRole(user, 'student');
-        return json(res, attendance.studentAttendance(user.studentId));
+        return json(res, { ...attendance.studentAttendance(user.studentId), canViewDemo: demoStudent?.id === user.id, holidays });
       }
       if (method === 'GET' && path === '/api/corrections') {
         requireRole(user, 'student', 'teacher', 'admin');
@@ -257,6 +270,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const { server } = createApp({
     database: resolve(directory, 'attendance.sqlite'),
     demoPasswords: localDemoPasswords(loginFile),
+    holidays: (process.env.CCE_HOLIDAYS ?? '').split(',').map(date => date.trim()).filter(date => {
+      const timestamp = Date.parse(date);
+      return /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(timestamp) &&
+        new Date(timestamp).toISOString().slice(0, 10) === date;
+    }),
   });
   const port = Number(process.env.PORT ?? 3000);
   server.listen(port, '127.0.0.1', () => {

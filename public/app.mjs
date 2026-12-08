@@ -1,4 +1,5 @@
 const landing = document.getElementById('landing');
+const header = document.querySelector('.site-header');
 const workspace = document.getElementById('workspace');
 const title = document.getElementById('portal-title');
 const description = document.getElementById('portal-description');
@@ -6,8 +7,12 @@ const portalRole = document.getElementById('portal-role');
 const navigation = document.getElementById('portal-nav');
 const portal = document.getElementById('portal');
 const login = document.getElementById('login-form');
+const loginNotice = document.getElementById('login-notice');
+const password = login.elements.password;
+const passwordToggle = document.getElementById('password-toggle');
 const logout = document.getElementById('logout');
 const notice = document.getElementById('notice');
+const isAppPage = location.pathname === '/';
 
 const roles = {
   admin: { name: 'Administrator', title: 'Attendance by section',
@@ -25,6 +30,7 @@ const roles = {
 };
 
 let generation = 0;
+let portalLifetime;
 
 export function h(tag, attrs = {}, ...children) {
   const element = document.createElement(tag);
@@ -46,19 +52,29 @@ export function h(tag, attrs = {}, ...children) {
 }
 
 function notify(message = '', kind = 'status') {
+  const inPortal = landing.hidden;
+  loginNotice.textContent = inPortal ? '' : message;
   notice.dataset.kind = kind;
-  notice.textContent = message;
-  notice.hidden = !message;
+  notice.textContent = inPortal ? message : '';
+  notice.hidden = !notice.textContent;
 }
 
 async function api(path, { method = 'GET', body } = {}) {
   const hasBody = body !== undefined;
-  const response = await fetch(path, {
-    method,
-    cache: 'no-store',
-    ...(hasBody ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
-  });
-  const data = await response.json();
+  let response;
+  let data;
+  try {
+    response = await fetch(path, {
+      method,
+      cache: 'no-store',
+      ...(hasBody ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
+    });
+    const contentType = response.headers.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase();
+    if (contentType !== 'application/json') throw new Error('Expected a JSON response.');
+    data = await response.json();
+  } catch {
+    throw new Error('The attendance service is unavailable. Try again in a moment.');
+  }
   if (!response.ok) {
     throw Object.assign(new Error(data?.error ?? 'The request could not be completed.'), { status: response.status });
   }
@@ -67,8 +83,12 @@ async function api(path, { method = 'GET', body } = {}) {
 
 async function show(user, { focus = false, destination = null } = {}) {
   const version = ++generation;
+  portalLifetime?.abort();
+  const lifetime = new AbortController();
+  portalLifetime = lifetime;
   const role = user && roles[user.role];
   landing.hidden = Boolean(role);
+  header.hidden = !role;
   workspace.hidden = !role;
   logout.hidden = !role;
   document.body.dataset.portal = role ? user.role : 'landing';
@@ -126,7 +146,7 @@ async function show(user, { focus = false, destination = null } = {}) {
     const { render } = await role.load();
     if (!current()) return;
     content.replaceChildren();
-    await render({ root: content, api: guardedApi, h, user,
+    await render({ root: content, api: guardedApi, h, user, signal: lifetime.signal,
       notify: (...args) => { if (current()) notify(...args); } });
     const target = destination === null ? null : content.querySelector(role.sections[destination][1]);
     if (current() && target) jump(target, destination);
@@ -141,11 +161,24 @@ async function show(user, { focus = false, destination = null } = {}) {
   }
 }
 
+function setPasswordVisibility(visible) {
+  password.type = visible ? 'text' : 'password';
+  passwordToggle.setAttribute('aria-label', visible ? 'Hide password' : 'Show password');
+}
+
+passwordToggle.hidden = false;
+passwordToggle.addEventListener('click', () => setPasswordVisibility(password.type === 'password'));
+
 login.addEventListener('submit', async event => {
   event.preventDefault();
+  if (!isAppPage) {
+    notify('Open the running attendance app to sign in.', 'error');
+    return;
+  }
   const button = login.querySelector('[type="submit"]');
   const form = new FormData(login);
   button.disabled = true;
+  button.textContent = 'Signing in…';
   notify();
   try {
     const user = await api('/api/login', { method: 'POST', body: {
@@ -153,12 +186,15 @@ login.addEventListener('submit', async event => {
       password: String(form.get('password')),
     } });
     login.reset();
+    setPasswordVisibility(false);
     await show(user, { focus: true });
   } catch (error) {
     notify(error.message, 'error');
-    login.elements.password.select();
+    password.focus();
+    password.select();
   } finally {
     button.disabled = false;
+    button.textContent = 'Sign in';
   }
 });
 
@@ -176,18 +212,21 @@ logout.addEventListener('click', async () => {
 });
 
 async function restore() {
+  if (!isAppPage) return;
   const version = generation;
   try {
     const user = await api('/api/me');
     if (version === generation) await show(user);
-  } catch (error) {
-    notify(error.message, 'error');
+  } catch {
+    if (version === generation) await show(null);
   }
 }
 
 window.addEventListener('pagehide', () => {
+  portalLifetime?.abort();
   portal.replaceChildren();
   workspace.hidden = true;
+  header.hidden = true;
   logout.hidden = true;
   generation++;
 });

@@ -81,6 +81,10 @@ test('manual attendance stays hidden until published, supports correction and re
   assert.equal(hidden.status, 200);
   assert.equal(hidden.data.overall.held, 0);
   assert.equal(hidden.data.pending[0].date, '2026-12-03');
+  assert.equal(hidden.data.cutoff, 85);
+  assert.deepEqual(hidden.data.assignedSubjects, ['Data Structures']);
+  assert.equal(hidden.data.canViewDemo, true);
+  assert.deepEqual(hidden.data.history, [{ sessionId, date: '2026-12-03', period: 1, subject: 'Data Structures', status: 'pending', publishedAt: null }]);
 
   const published = await request(`/api/sessions/${sessionId}`, {
     method: 'PUT', cookie: teacher, body: { version: draft.data.version, publish: true,
@@ -89,6 +93,8 @@ test('manual attendance stays hidden until published, supports correction and re
   assert.equal(published.status, 200);
   const visible = await request('/api/student', { cookie: student });
   assert.deepEqual(visible.data.overall, { attended: 1, held: 1, percent: 100 });
+  assert.deepEqual(visible.data.history.map(entry => entry.status), ['present']);
+  assert.ok(Number.isFinite(Date.parse(visible.data.history[0].publishedAt)));
 
   const corrected = await request(`/api/sessions/${sessionId}`, {
     method: 'PUT', cookie: teacher,
@@ -105,7 +111,10 @@ test('manual attendance stays hidden until published, supports correction and re
   });
   assert.equal(correction.status, 200);
   assert.equal(correction.data.history.length, 2);
-  assert.equal((await request('/api/student', { cookie: student })).data.missed[0].date, '2026-12-03');
+  const updated = (await request('/api/student', { cookie: student })).data;
+  assert.equal(updated.missed[0].date, '2026-12-03');
+  assert.deepEqual(updated.history.map(entry => entry.status), ['absent']);
+  assert.ok(Date.parse(updated.history[0].publishedAt) >= Date.parse(visible.data.history[0].publishedAt));
 });
 
 test('duplicate schedule and attendance submissions are handled and CSV roster import is admin-only', async t => {
@@ -264,7 +273,9 @@ test('additional teacher and student logins remain scoped to their records', asy
   assert.equal((await request(path, { method: 'PUT', cookie: secondTeacher, body: update })).status, 403);
   assert.equal((await request(path, { method: 'PUT', cookie: teacher, body: update })).status, 200);
   assert.equal((await request('/api/student', { cookie: student })).data.overall.percent, 0);
-  assert.equal((await request('/api/student', { cookie: secondStudent })).data.overall.percent, 100);
+  const otherDashboard = (await request('/api/student', { cookie: secondStudent })).data;
+  assert.equal(otherDashboard.overall.percent, 100);
+  assert.equal(otherDashboard.canViewDemo, false);
   const correction = await request('/api/corrections', { method: 'POST', cookie: student,
     body: { sessionId: session.id, reason: 'Please check the register.' } });
   assert.equal(correction.status, 201);

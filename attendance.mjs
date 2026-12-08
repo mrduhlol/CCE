@@ -1,5 +1,5 @@
 const MARK_STATUSES = new Set(['present', 'absent', 'excused']);
-const DEFAULT_CUTOFF = 75;
+const DEFAULT_CUTOFF = 85;
 
 function fail(status, message) {
   throw Object.assign(new Error(message), { status });
@@ -561,11 +561,13 @@ export function createAttendance(db) {
 
     studentAttendance(studentId) {
       const student = positiveId(studentId, 'Student ID');
-      if (!db.prepare('SELECT id FROM attendance_students WHERE id = ?').get(student)) {
-        fail(404, 'Student not found.');
-      }
+      const profile = db.prepare('SELECT section_id AS sectionId FROM attendance_students WHERE id = ?').get(student);
+      if (!profile) fail(404, 'Student not found.');
+      const assignedSubjects = db.prepare(`
+        SELECT DISTINCT subject FROM attendance_assignments WHERE section_id = ? ORDER BY subject
+      `).all(profile.sectionId).map(({ subject }) => subject);
       const records = db.prepare(`
-        SELECT s.id AS sessionId, s.date, s.period, a.subject, CASE
+        SELECT s.id AS sessionId, s.date, s.period, a.subject, r.created_at AS publishedAt, CASE
           WHEN mark.value ->> '$.status' = 'absent' AND EXISTS (
             SELECT 1 FROM attendance_excuse_ranges e
             WHERE e.student_id = roster.student_id AND s.date BETWEEN e.first_date AND e.last_date
@@ -587,8 +589,10 @@ export function createAttendance(db) {
       const missed = [];
       const excused = [];
       const pending = [];
-      for (const { sessionId, date, period, subject, status } of records) {
+      const history = [];
+      for (const { sessionId, date, period, subject, status, publishedAt } of records) {
         const item = { sessionId, date, period, subject };
+        history.push({ ...item, status: status ?? 'pending', publishedAt: status === null ? null : publishedAt });
         if (status === null) {
           pending.push(item);
           continue;
@@ -617,6 +621,8 @@ export function createAttendance(db) {
         missed,
         excused,
         pending,
+        assignedSubjects,
+        history,
         cutoff: getCutoff(),
       };
     },
