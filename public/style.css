@@ -348,7 +348,7 @@ details form { margin-block: .6rem .9rem; }
 .student-weekly-recap p { font-size: .85rem; }
 .student-weekly-recap > div:nth-child(2) > p:first-child { font-weight: 700; }
 .student-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: .5rem .65rem; margin-block-end: .8rem; }
-.student-controls:has(.student-inbox[open]) { grid-template-columns: minmax(0, 1fr); }
+.student-controls:is(:has(.student-inbox[open]), :has(.student-inbox[hidden])) { grid-template-columns: minmax(0, 1fr); }
 .student-inbox:not([open]) > summary { padding: .57rem .75rem; }
 .student-tools-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .55rem; align-items: start; }
 .student-tool { min-inline-size: 0; border: 1px solid var(--rule); border-radius: var(--radius); background: var(--sheet); }
@@ -384,7 +384,8 @@ details form { margin-block: .6rem .9rem; }
 .student-toolbar { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: .45rem .7rem; }
 .student-toolbar label { inline-size: min(100%, 15.5rem); font-size: .82rem; }
 .student-toolbar button { border-color: var(--rule); font-size: .85rem; }
-.student-sample-notice { margin-block-end: .65rem; padding: .38rem .65rem; background: var(--warn-paper); color: var(--warn); border-radius: .45rem; font-size: .8rem; }
+.student-demo-controls { display: flex; align-items: center; gap: .35rem .55rem; }
+.student-sample-notice { padding: .16rem .4rem; background: var(--warn-paper); color: var(--warn); border-radius: .35rem; font-size: .74rem; white-space: nowrap; }
 .student-chart-panel, .student-records, .student-subject,
 .admin-overview, .admin-setup, .correction-inbox, .teacher-roster, .teacher-history {
   background: var(--sheet);
@@ -736,17 +737,20 @@ button.student-calendar-day:hover:not(:disabled) { color: var(--day-number, var(
   .student-toolbar label { inline-size: auto; flex: 1 1 10.25rem; }
   .student-toolbar select { margin-block-start: .2rem; padding-inline: .45rem; font-size: .82rem; }
   .student-toolbar button { padding-inline: .45rem; font-size: .8rem; }
-  .student-summary-metric { padding: .65rem .7rem; }
+  .student-demo-controls { flex-direction: column; align-items: end; gap: .2rem; }
+  .student-summary-metric { padding: .55rem .65rem; }
+  .student-summary-label { font-size: .8rem; }
+  .student-summary-note { font-size: .74rem; }
   .student-summary, .student-subjects { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .student-summary-metric:first-child { grid-column: 1 / -1; }
   .student-subjects { grid-template-columns: minmax(0, 1fr); }
   .student-chart-header { flex-wrap: nowrap; gap: .4rem; }
   .student-chart-header h2 { font-size: 1.2rem; }
-  .student-chart-header p { font-size: .78rem; }
+  .student-chart-header p { display: none; }
   .student-chart-zoom > span { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); }
   .student-chart-zoom button { min-inline-size: 2.3rem; min-block-size: 2.5rem; }
   .student-chart-legend { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-block-start: .55rem; }
-  .student-chart-legend button { overflow-wrap: anywhere; }
+  .student-chart-legend button { overflow-wrap: anywhere; font-size: .77rem; }
   .student-plot:not(.student-mini-plot) { block-size: 15rem; }
   .student-counts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .teacher-session { align-items: start; flex-direction: column; gap: .55rem; }
@@ -764,4 +768,5 @@ button.student-calendar-day:hover:not(:disabled) { color: var(--day-number, var(
   .admin-register .session-date, .admin-register .session-period { font-size: .84rem; color: var(--muted); }
   .admin-register .session-period::before { content: 'Period '; }
   .admin-register td > details summary { font-size: .84rem; }
+  .admin-overview .filters > label:first-child { flex-basis: 100%; }
 }
