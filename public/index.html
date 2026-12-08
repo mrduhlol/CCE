@@ -4,8 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Manage college attendance from a paper register or enter marks directly, then check attendance by class and subject.">
-  <meta name="theme-color" content="#f4f7fa">
+  <meta name="theme-color" content="#f6f5f1">
   <title>CCE Attendance</title>
+  <link rel="preload" href="./manrope.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="./style.css">
   <script type="module" src="./app.mjs"></script>
 </head>
@@ -26,7 +27,7 @@
         <div class="login-content">
           <img class="login-crest" src="./cce-crest.png" alt="Cauvery College of Engineering, Dr. Chandrashekar Foundation" width="252" height="366">
           <h1 id="sign-in-title">Sign in</h1>
-          <p class="login-intro">Use the account assigned by your college.</p>
+          <p class="login-intro">Use your college-issued account.</p>
           <form id="login-form" method="post" action="/api/login">
             <div>
               <label for="username">Username</label>
@@ -57,8 +58,8 @@
       </div>
       <div class="login-welcome">
         <div class="login-welcome-copy">
-          <p class="login-welcome-title"><strong>Welcome to the</strong> student portal.</p>
-          <p class="login-welcome-description">View your attendance and class records.</p>
+          <p class="login-welcome-title">Cauvery College of Engineering</p>
+          <p class="login-welcome-description">Attendance portal</p>
         </div>
         <img class="login-illustration" src="./student-portal.webp" width="1300" height="975" alt="">
       </div>
