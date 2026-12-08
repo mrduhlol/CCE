@@ -763,6 +763,7 @@ button.student-calendar-day:hover:not(:disabled) { color: var(--day-number, var(
   .admin-register tbody tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; padding: .65rem .75rem; gap: .25rem .5rem; }
   .admin-register tbody tr + tr { border-block-start: 1px solid var(--rule); }
   .admin-register tbody :is(th, td) { min-inline-size: 0; padding: 0; border: 0; }
+  .admin-register tbody td:last-child { min-inline-size: 0; }
   .admin-register tbody th, .admin-register td:has(details[open]) { grid-column: 1 / -1; }
   .admin-register .session-date, .admin-register .session-state { white-space: normal; }
   .admin-register .session-date, .admin-register .session-period { font-size: .84rem; color: var(--muted); }
