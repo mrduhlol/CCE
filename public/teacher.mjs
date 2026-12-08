@@ -15,6 +15,30 @@ function sessionCaption(session) {
   return `${session.sectionName}, ${session.date}, period ${session.period}`;
 }
 
+function todayKey() {
+  const now = new Date();
+  return [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(value => String(value).padStart(2, '0')).join('-');
+}
+
+const classDay = new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+const unfinished = session => session.state === 'in_review' || session.state === 'awaiting_upload';
+const queues = {
+  due: ['Needs attendance', (session, today) => unfinished(session) && session.date <= today],
+  upcoming: ['Upcoming', (session, today) => unfinished(session) && session.date > today],
+  closed: ['Closed', session => !unfinished(session)],
+  all: ['All classes', () => true],
+};
+
+export function teacherSessionQueue(sessions, today, { queue = 'due', search = '', section = '', subject = '', state = '' } = {}) {
+  const query = search.trim().toLowerCase();
+  return sessions.filter(session => queues[queue][1](session, today) &&
+    (!section || session.sectionName === section) && (!subject || session.subject === subject) &&
+    (!state || session.state === state) &&
+    (!query || `${session.subject} ${sessionCaption(session)}`.toLowerCase().includes(query)))
+    .sort((first, second) => (queue === 'upcoming' ? first.date.localeCompare(second.date) : second.date.localeCompare(first.date)) ||
+      String(first.period).localeCompare(String(second.period), undefined, { numeric: true }));
+}
+
 function photoUrl(value) {
   return typeof value === 'string' && value.length <= 7_000_000 &&
     /^data:image\/(?:jpeg|png);base64,[A-Za-z0-9+/]+={0,2}$/.test(value);
@@ -127,18 +151,58 @@ export async function render({ root, api, h, notify }) {
   const button = (label, action, attrs = {}) =>
     h('button', { type: 'button', ...attrs, onclick: action }, label);
   const report = (error, fallback) => notify(error.message || fallback, 'error');
+  const today = todayKey();
+  const filters = { queue: 'due', search: '', section: '', subject: '', state: '' };
+  let activePane = 'queue';
+  let requestState = 'pending';
+  let requestSearch = '';
+  let returnToSession;
 
   async function showSessions() {
     const loading = h('p', { role: 'status' }, 'Loading sessions…');
-    const list = h('div', { className: 'teacher-sessions' }, loading);
-    const corrections = h('section', { className: 'panel correction-inbox' });
-    view.replaceChildren(h('h2', {}, 'Teaching sessions'), list, corrections);
+    const list = h('section', { className: 'teacher-sessions', id: 'teacher-register-queue' }, loading);
+    const corrections = h('section', { className: 'panel correction-inbox', id: 'teacher-correction-inbox' });
+    const paneButtons = new Map();
+    function switchPane(pane) {
+      activePane = pane;
+      list.hidden = pane !== 'queue';
+      corrections.hidden = pane !== 'corrections';
+      for (const [key, control] of paneButtons) control.setAttribute('aria-pressed', String(key === pane));
+    }
+    for (const [pane, label, panel] of [['queue', 'Register queue', list], ['corrections', 'Correction inbox', corrections]]) {
+      paneButtons.set(pane, button(label, () => switchPane(pane), { 'aria-controls': panel.id }));
+    }
+    view.replaceChildren(h('nav', { className: 'teacher-desk-nav', 'aria-label': 'Teaching desk' }, [...paneButtons.values()]), list, corrections);
+    switchPane(activePane);
     try {
       const [sessions, requests] = await Promise.all([api('/api/sessions'), api('/api/corrections')]);
       const pending = requests.filter(request => request.state === 'pending');
-      corrections.append(h('h2', {}, 'Correction requests'));
-      if (!pending.length) corrections.append(h('p', {}, 'No correction requests to check.'));
-      for (const request of pending) {
+      paneButtons.get('corrections').append(h('span', { className: 'teacher-nav-count' }, pending.length));
+      const requestList = h('div', { className: 'teacher-request-list' });
+      const requestResult = h('p', { className: 'staff-results muted', role: 'status' });
+      const noRequests = h('p', { className: 'empty-state' }, 'No correction requests match these filters.');
+      const requestFilter = h('select', { value: requestState, onchange: event => {
+        requestState = event.target.value;
+        updateRequests();
+      } }, [['pending', 'Pending'], ['resolved', 'Resolved'], ['all', 'All requests']]
+        .map(([value, label]) => h('option', { value }, label)));
+      const requestQuery = h('input', { type: 'search', value: requestSearch, placeholder: 'Student, roll number or subject',
+        oninput: event => { requestSearch = event.target.value; updateRequests(); } });
+      const requestsByRow = new Map();
+      corrections.append(h('h2', {}, 'Correction requests'), h('div', { className: 'filters teacher-filters' },
+        h('label', {}, 'Search requests', requestQuery), h('label', {}, 'Request status', requestFilter)),
+      requestResult, noRequests, requestList);
+      for (const request of requests) {
+        const summary = h('summary', {},
+          h('span', {}, h('strong', {}, request.studentName), h('small', {}, `${request.subject} · ${request.date} · Period ${request.period}`)),
+          h('span', { className: 'badge', 'data-state': request.state === 'pending' ? 'in_review' :
+            request.state === 'approved' ? 'published' : 'cancelled' },
+          request.state[0].toUpperCase() + request.state.slice(1)));
+        if (request.state !== 'pending') {
+          requestsByRow.set(request, h('details', {}, summary, h('p', {}, request.reason),
+            request.decisionReason && h('p', { className: 'muted' }, `Decision: ${request.decisionReason}`)));
+          continue;
+        }
         const reason = h('textarea', { required: true, rows: 2, maxlength: 750 });
         const evidence = h('div');
         const open = button('View recorded mark', async () => {
@@ -192,64 +256,110 @@ export async function render({ root, api, h, notify }) {
             approve.disabled = decline.disabled = false;
           }
         } }, h('label', {}, 'Decision reason', reason), h('div', { className: 'actions' }, approve, decline));
-        corrections.append(h('details', {},
-          h('summary', {}, `${request.studentName}, ${request.subject}, ${request.date}, period ${request.period}`),
+        requestsByRow.set(request, h('details', {}, summary,
           h('p', {}, `Roll ${request.rollNumber}, period ${request.period}`),
           h('p', {}, request.reason), open, evidence, form));
       }
-      if (!sessions.length) {
-        list.replaceChildren(h('div', { className: 'empty-state' }, h('h3', {}, 'No classes assigned yet'),
-          h('p', {}, 'Scheduled classes will appear here when your administrator assigns them.')));
-        return;
+
+      function updateRequests() {
+        const query = requestSearch.trim().toLowerCase();
+        const visible = requests.filter(request => (requestState === 'all' || (requestState === 'pending') === (request.state === 'pending')) &&
+          (!query || `${request.studentName} ${request.rollNumber} ${request.subject} ${request.date}`.toLowerCase().includes(query)));
+        requestList.replaceChildren(...visible.map(request => requestsByRow.get(request)));
+        requestResult.textContent = `${visible.length} ${visible.length === 1 ? 'request' : 'requests'}`;
+        noRequests.hidden = visible.length > 0;
       }
-      const search = h('input', { type: 'search', placeholder: 'Search subject, section or date', 'aria-label': 'Search teaching sessions' });
-      const filter = h('select', { 'aria-label': 'Filter teaching sessions by status' },
-        h('option', { value: '' }, 'All statuses'),
-        Object.entries(states).map(([value, label]) => h('option', { value }, label)));
+      updateRequests();
+
+      const search = h('input', { type: 'search', value: filters.search, placeholder: 'Subject, section or date',
+        oninput: event => { filters.search = event.target.value; refresh(); } });
+      const picker = (key, all, options) => h('select', { value: filters[key], onchange: event => {
+        filters[key] = event.target.value;
+        refresh();
+      } }, h('option', { value: '' }, all), options.map(([value, label]) => h('option', { value }, label)));
+      const distinct = key => [...new Set(sessions.map(session => session[key]))].sort().map(value => [value, value]);
+      const section = picker('section', 'All sections', distinct('sectionName'));
+      const subject = picker('subject', 'All subjects', distinct('subject'));
+      const status = picker('state', 'All statuses', Object.entries(states));
       const count = h('p', { className: 'staff-results muted', role: 'status' });
-      const cards = sessions.map(session => {
-        const open = button(
-          session.state === 'cancelled' ? 'View attendance' : 'Open attendance',
-          async () => {
-            open.disabled = true;
-            try {
-              const detail = await api(`/api/sessions/${session.id}`);
-              if (list.parentNode === view) showEditor(detail);
-            } catch (error) {
-              report(error, 'The session could not be opened.');
-            } finally {
-              open.disabled = false;
+      const rows = h('div', { className: 'teacher-queue-rows' });
+      const clear = button('Clear filters', () => {
+        filters.search = filters.section = filters.subject = filters.state = '';
+        search.value = section.value = subject.value = status.value = '';
+        refresh();
+        search.focus();
+      });
+      let opening = false;
+      function openButton(session, label, attrs) {
+        const control = button(label, async () => {
+          if (opening) return;
+          control.disabled = opening = true;
+          try {
+            const detail = await api(`/api/sessions/${session.id}`);
+            if (list.parentNode === view && activePane === 'queue') {
+              returnToSession = session.id;
+              showEditor(detail);
             }
-          },
-        );
-        return h('article', { className: 'panel teacher-session' },
+          } catch (error) {
+            report(error, 'The session could not be opened.');
+          } finally {
+            control.disabled = opening = false;
+          }
+        }, attrs);
+        return control;
+      }
+      const cards = new Map(sessions.map(session => [session.id, h('article', { className: 'teacher-session' },
           h('div', { className: 'teacher-session-copy' },
             h('h3', {}, session.subject),
-            h('p', { className: 'muted' }, sessionCaption(session)),
+            h('p', { className: 'muted' }, `${session.sectionName} · Period ${session.period}`),
           ),
           h('div', { className: 'teacher-session-actions' },
-            h('p', { className: 'badge', 'data-state': session.state }, states[session.state]), open),
-        );
-      });
+            h('p', { className: 'badge', 'data-state': session.state }, states[session.state]),
+            openButton(session, session.state === 'in_review' ? 'Continue draft' :
+              unfinished(session) ? 'Open attendance' : 'View register', { 'data-session-id': session.id })),
+        )]));
+      const tabs = new Map(Object.entries(queues).map(([key, [label]]) => [key,
+        button(label, () => { filters.queue = key; refresh(); })]));
+      const due = teacherSessionQueue(sessions, today);
+      const next = due.find(session => session.date === today && session.state === 'in_review') ?? due[0] ??
+        teacherSessionQueue(sessions, today, { queue: 'upcoming' })[0];
+      const brief = h('div', { className: 'teacher-brief' }, h('div', {},
+        h('h2', {}, next ? (next.date > today ? 'Next scheduled class' : next.state === 'in_review' ? 'Continue taking attendance' : 'Class to mark') :
+          'Attendance queue is clear'),
+        next ? h('p', {}, next.subject, ' · ', sessionCaption(next)) :
+          h('p', {}, 'New classes will appear when they’re scheduled.')),
+      next && openButton(next, next.date > today ? 'View upcoming register' :
+        next.state === 'in_review' ? 'Continue draft' : 'Take attendance', { className: 'primary' }));
       const empty = h('p', { className: 'empty-state', hidden: true }, 'No classes match these filters.');
-      const refresh = () => {
-        const query = search.value.trim().toLowerCase();
-        cards.forEach((card, index) => {
-          const session = sessions[index];
-          card.hidden = Boolean((filter.value && filter.value !== session.state) ||
-            (query && !`${session.subject} ${sessionCaption(session)}`.toLowerCase().includes(query)));
-        });
-        const visible = cards.filter(card => !card.hidden).length;
-        empty.hidden = visible > 0;
-        count.textContent = `${visible} ${visible === 1 ? 'class' : 'classes'}`;
-      };
-      search.addEventListener('input', refresh);
-      filter.addEventListener('change', refresh);
-      list.replaceChildren(h('div', { className: 'teacher-filters filters' },
-        h('label', {}, 'Search classes', search), h('label', {}, 'Status', filter)), count, ...cards, empty);
+      function refresh() {
+        const visible = teacherSessionQueue(sessions, today, filters);
+        const groups = new Map();
+        for (const session of visible) {
+          if (!groups.has(session.date)) groups.set(session.date, []);
+          groups.get(session.date).push(cards.get(session.id));
+        }
+        rows.replaceChildren(...[...groups].map(([date, classRows]) => h('section', { className: 'teacher-date-group' },
+          h('h3', {}, h('time', { datetime: date }, date === today ? 'Today' : classDay.format(Date.parse(date)))), classRows)));
+        for (const [key, control] of tabs) control.setAttribute('aria-pressed', String(filters.queue === key));
+        empty.hidden = visible.length > 0;
+        empty.textContent = !sessions.length ? 'Scheduled classes will appear here when your administrator assigns them.' :
+          'No classes match this queue and its filters.';
+        clear.hidden = !filters.search && !filters.section && !filters.subject && !filters.state;
+        count.textContent = `${visible.length} ${visible.length === 1 ? 'class' : 'classes'}`;
+      }
+      list.replaceChildren(brief, h('div', { className: 'teacher-register-panel' },
+        h('h2', {}, 'Class registers'), h('div', { className: 'teacher-queue-tabs', role: 'group', 'aria-label': 'Class queues' }, [...tabs.values()]),
+        h('div', { className: 'teacher-filters filters' },
+          h('label', {}, 'Search classes', search), h('label', {}, 'Section', section),
+          h('label', {}, 'Subject', subject), h('label', {}, 'Status', status), clear), count, rows, empty));
       refresh();
+      if (returnToSession) {
+        (rows.querySelector(`[data-session-id="${returnToSession}"]`) ?? paneButtons.get('queue')).focus({ preventScroll: true });
+        returnToSession = undefined;
+      }
     } catch (error) {
       report(error, 'Sessions could not be loaded.');
+      switchPane('queue');
       list.replaceChildren(h('p', {}, 'Sessions could not be loaded.'), button('Try again', showSessions));
     }
   }
