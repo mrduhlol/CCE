@@ -1,6 +1,7 @@
 import { attendanceRequirement, attendanceSemesters, attendanceStanding, attendanceTimeline, dayNumber, localToday,
   minimumAttendance, percentage, semesterFor, statuses, studentCharts, subjectKey } from './student-chart.mjs';
 import { sampleAttendance } from './student-demo.mjs';
+import { studentInboxPanel, studentRecordSearch, studentSemesterTools, weeklyRecap } from './student-tools.mjs';
 
 const dayMs = 86_400_000;
 const classDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' });
@@ -149,7 +150,8 @@ function subjectDetails({ h, subject, timeline, semester, required, holidays, re
       `Last published ${classDate.format(subject.publishedAt)}`));
 }
 
-function renderSemester({ h, data, semester, today, current, requests, readOnly, submitting, saveCorrection, notify, signal, refresh }) {
+function renderSemester({ h, api, data, tools, semester, today, current, requests, readOnly, submitting, saveCorrection, notify,
+  signal, refresh, calendarId }) {
   const inSemester = item => {
     const date = dayNumber(item.date);
     return date >= semester.start && date <= semester.end;
@@ -177,16 +179,22 @@ function renderSemester({ h, data, semester, today, current, requests, readOnly,
   const requestList = h('ul', { className: 'record-list' });
   const semesterView = h('div', {});
   const dashboard = h('div', { className: 'student-view' });
+  let subjectPanel;
   function openSubject(subject, trigger) {
-    const subjectPanel = subjectDetails({ h, subject, timeline, semester, required, holidays: data.holidays ?? [],
+    subjectPanel = subjectDetails({ h, subject, timeline, semester, required, holidays: data.holidays ?? [],
       requestControl, onBack: () => {
-        subjectPanel.remove();
-        dashboard.hidden = false;
+        showOverview();
         trigger.focus();
       } });
     dashboard.hidden = true;
     semesterView.append(subjectPanel);
     subjectPanel.querySelector('h2').focus();
+  }
+
+  function showOverview() {
+    subjectPanel?.remove();
+    subjectPanel = undefined;
+    dashboard.hidden = false;
   }
 
   function showRequests() {
@@ -289,6 +297,8 @@ function renderSemester({ h, data, semester, today, current, requests, readOnly,
     typeof label === 'string' ? h('p', { className: 'student-summary-label' }, label) : label,
     h('p', { className: 'student-summary-number' }, value), h('p', { className: 'student-summary-note' }, description));
 
+  const search = studentRecordSearch({ h, history, revisions: tools.revisions, excuses: tools.excuses, semester,
+    correctionControl: requestControl });
   showRequests();
   dashboard.append(
     h('section', { className: 'student-overview', 'aria-labelledby': 'overall-heading' },
@@ -300,6 +310,7 @@ function renderSemester({ h, data, semester, today, current, requests, readOnly,
         summary('College requirement', `${required}%`, `${minimumAttendance}% minimum requirement`),
         summary('Subjects below college requirement', String(belowCount),
           `${belowMinimumCount} below the minimum`, belowCount || belowMinimumCount ? 'below' : null))),
+    weeklyRecap(h, history, data.assignedSubjects, semester, through),
     overview,
     h('section', { className: 'student-subject-section', 'aria-labelledby': 'subjects-heading' },
       h('h2', { id: 'subjects-heading' }, 'By subject'),
@@ -308,35 +319,84 @@ function renderSemester({ h, data, semester, today, current, requests, readOnly,
       h('h2', { id: 'records-heading' }, 'Class records'),
       h('dl', { className: 'student-counts', 'aria-label': 'Classes by attendance status' },
         totals.map(([label, value]) => h('div', {}, h('dt', {}, label), h('dd', {}, value)))),
+      search.panel,
       h('label', { htmlFor: 'record-subject' }, 'Filter by subject', filter),
       h('h3', {}, 'Missed classes'), missedList,
       h('h3', {}, 'Awaiting publication'), pendingList,
       h('h3', {}, 'Excused classes'), excusedList,
-      ...(readOnly ? [] : [h('h3', {}, 'Correction requests'), requestList])));
+      ...(readOnly ? [] : [h('h3', {}, 'Correction requests'), requestList])),
+    studentSemesterTools({ h, api, notify, data, tools, timeline, history, semester, through, readOnly, calendarId }));
   semesterView.append(dashboard);
-  return semesterView;
+  return { content: semesterView, openRecord(sessionId) {
+    showOverview();
+    return search.open(sessionId);
+  } };
 }
 
-export async function render({ root, api, h, notify = () => {}, signal }) {
+export async function render({ root, api, h, user, notify = () => {}, signal }) {
   try {
-    const [data, requests] = await Promise.all([api('/api/student'), api('/api/corrections')]);
+    const [data, requests, tools] = await Promise.all([api('/api/student'), api('/api/corrections'), api('/api/student/tools')]);
     if (signal?.aborted) return;
     const today = localToday();
     const current = semesterFor(today);
-    const realTerms = attendanceSemesters(data.history, current);
+    let realTerms = attendanceSemesters([...data.history, ...tools.revisions], current);
     const submitting = new Set();
     let sample;
+    let sampleTools;
     let sampleTerms;
     let showingSample = false;
     let realStart = current.start;
     let sampleStart;
     let view;
+    let openClass;
+    let inboxSnapshot;
+    let syncing = false;
+    const inbox = studentInboxPanel({ h, api, notify, openRecord: async record => {
+      try {
+        const latest = await api('/api/student');
+        if (signal?.aborted) return;
+        Object.assign(data, latest);
+        realTerms = attendanceSemesters([...data.history, ...tools.revisions], current);
+        realStart = semesterFor(dayNumber(record.date)).start;
+        refresh(true);
+        if (!openClass(record.sessionId)) notify('This class is no longer available.', 'error');
+      } catch (error) {
+        if (!signal?.aborted) notify(error.message, 'error');
+      }
+    } });
+    updateInbox();
+
+    function updateInbox() {
+      const snapshot = JSON.stringify([tools.revisions, tools.excuses, tools.readThrough, requests, data.cutoff]);
+      if (snapshot === inboxSnapshot) return;
+      inboxSnapshot = snapshot;
+      inbox.update(tools, requests, data.cutoff, localToday());
+    }
+
+    async function syncInbox() {
+      if (syncing || showingSample || document.visibilityState !== 'visible') return;
+      syncing = true;
+      try {
+        const [latest, corrections] = await Promise.all([api('/api/student/tools'), api('/api/corrections')]);
+        if (signal?.aborted) return;
+        const pendingLocal = requests.filter(request => submitting.has(request.sessionId) &&
+          !corrections.some(item => item.id === request.id));
+        requests.splice(0, requests.length, ...pendingLocal, ...corrections);
+        const { revisions, excuses, contacts, readThrough } = latest;
+        Object.assign(tools, { revisions, excuses, contacts, readThrough });
+        updateInbox();
+      } catch {
+        // A later check retries when the connection is available.
+      } finally {
+        syncing = false;
+      }
+    }
 
     async function saveCorrection(item, reason) {
       submitting.add(item.sessionId);
       try {
         const result = await api('/api/corrections', { method: 'POST', body: { sessionId: item.sessionId, reason } });
-        requests.unshift({ ...item, ...result });
+        if (!requests.some(request => request.id === result.id)) requests.unshift({ ...item, ...result });
       } finally {
         submitting.delete(item.sessionId);
       }
@@ -352,6 +412,8 @@ export async function render({ root, api, h, notify = () => {}, signal }) {
       showingSample = !showingSample;
       if (showingSample && !sample) {
         sample = sampleAttendance(today, data.cutoff);
+        sampleTools = { goals: [], excuses: [], contacts: [], revisions: sample.history
+          .filter(item => item.publishedAt).map(item => ({ ...item, action: 'publish' })) };
         sampleTerms = attendanceSemesters(sample.history, current);
         sampleStart = today - current.start < 14 ? sampleTerms[1].start : current.start;
       }
@@ -372,20 +434,28 @@ export async function render({ root, api, h, notify = () => {}, signal }) {
           `${item.label}${item.start === current.start ? ' · Current' : ''}`)));
         if (demo) demo.textContent = showingSample ? 'Back to my attendance' : 'View sample attendance';
         sampleNotice.hidden = !showingSample;
+        inbox.panel.hidden = showingSample;
       }
       selector.value = String(term.start);
       view?.abort();
       view = new AbortController();
-      dashboard.replaceChildren(renderSemester({ h, data: showingSample ? sample : data, semester: term,
+      const rendered = renderSemester({ h, api, data: showingSample ? sample : data, tools: showingSample ? sampleTools : tools, semester: term,
         today, current: term.start === current.start, requests: showingSample ? [] : requests,
-        readOnly: showingSample, submitting, saveCorrection, notify, signal: view.signal, refresh }));
+        readOnly: showingSample, submitting, saveCorrection, notify, signal: view.signal, refresh,
+        calendarId: showingSample ? 'sample' : `cce-${user?.id ?? 'student'}` });
+      dashboard.replaceChildren(rendered.content);
+      openClass = rendered.openRecord;
     }
 
-    signal?.addEventListener('abort', () => view?.abort(), { once: true });
     const page = h('div', { className: 'student-dashboard' }, h('div', { className: 'student-toolbar' },
-      h('label', { htmlFor: 'student-semester' }, 'Semester', selector), demo), sampleNotice, dashboard);
+      h('label', { htmlFor: 'student-semester' }, 'Semester', selector), demo), inbox.panel, sampleNotice, dashboard);
     refresh(true);
     root.replaceChildren(page);
+    const poll = setInterval(syncInbox, 60_000);
+    signal?.addEventListener('abort', () => {
+      clearInterval(poll);
+      view?.abort();
+    }, { once: true });
     return page;
   } catch (error) {
     if (signal?.aborted) return;
