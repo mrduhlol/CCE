@@ -155,7 +155,18 @@ export function createAttendance(db) {
       last_date TEXT NOT NULL CHECK (last_date >= first_date),
       actor_id INTEGER NOT NULL,
       reason TEXT NOT NULL,
+      created_at TEXT,
       UNIQUE (student_id, first_date, last_date)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS attendance_student_goals (
+      student_id INTEGER NOT NULL REFERENCES attendance_students(id),
+      subject_key TEXT NOT NULL,
+      target INTEGER NOT NULL CHECK (target BETWEEN 1 AND 100),
+      PRIMARY KEY (student_id, subject_key)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS attendance_student_inbox (
+      student_id INTEGER PRIMARY KEY REFERENCES attendance_students(id),
+      read_through TEXT NOT NULL
     ) STRICT;
     CREATE TABLE IF NOT EXISTS attendance_correction_requests (
       id INTEGER PRIMARY KEY,
@@ -172,6 +183,9 @@ export function createAttendance(db) {
     CREATE UNIQUE INDEX IF NOT EXISTS attendance_pending_correction
       ON attendance_correction_requests(session_id, student_id) WHERE state = 'pending';
   `);
+  if (!db.prepare('PRAGMA table_info(attendance_excuse_ranges)').all().some(column => column.name === 'created_at')) {
+    db.exec('ALTER TABLE attendance_excuse_ranges ADD COLUMN created_at TEXT');
+  }
   if (!db.prepare('PRAGMA table_info(attendance_sessions)').all().some(column => column.name === 'draft_review')) {
     db.exec("ALTER TABLE attendance_sessions ADD COLUMN draft_review TEXT NOT NULL DEFAULT '[]'");
   }
@@ -472,8 +486,8 @@ export function createAttendance(db) {
       if (!db.prepare('SELECT id FROM attendance_students WHERE id = ?').get(student)) fail(404, 'Student not found.');
       return write(() => {
         const record = db.prepare(`
-          INSERT INTO attendance_excuse_ranges (student_id, first_date, last_date, actor_id, reason)
-          VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING
+          INSERT INTO attendance_excuse_ranges (student_id, first_date, last_date, actor_id, reason, created_at)
+          VALUES (?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) ON CONFLICT DO NOTHING
           RETURNING id, student_id AS studentId, first_date AS firstDate, last_date AS lastDate, reason
         `).get(student, first, last, user.id, explanation);
         if (!record) fail(409, 'This date range is already recorded.');
@@ -557,6 +571,87 @@ export function createAttendance(db) {
           WHERE id = ? RETURNING id, state, decision_reason AS decisionReason
         `).get(decision, explanation, user.id, requestId);
       });
+    },
+
+    studentTools(studentId) {
+      const student = positiveId(studentId, 'Student ID');
+      const revisions = db.prepare(`
+        SELECT s.id AS sessionId, s.date, s.period, a.subject, r.version, r.action, r.created_at AS publishedAt,
+          mark.value ->> '$.status' AS status,
+          CASE WHEN prior.version IS NOT NULL AND mark.value ->> '$.status' <> previous_mark.value ->> '$.status'
+            AND NOT EXISTS (
+              SELECT 1 FROM json_each(r.marks) other
+              JOIN json_each(prior.marks) previous_other ON previous_other.value ->> '$.studentId' = other.value ->> '$.studentId'
+              WHERE other.value ->> '$.studentId' <> roster.student_id
+                AND other.value ->> '$.status' <> previous_other.value ->> '$.status'
+            ) THEN r.reason END AS reason
+        FROM attendance_session_roster roster
+        JOIN attendance_sessions s ON s.id = roster.session_id
+        JOIN attendance_assignments a ON a.id = s.assignment_id
+        JOIN attendance_revisions r ON r.session_id = s.id
+        LEFT JOIN json_each(r.marks) mark ON r.action = 'publish' AND mark.value ->> '$.studentId' = roster.student_id
+        LEFT JOIN attendance_revisions prior ON prior.session_id = s.id AND prior.version = (
+          SELECT MAX(p.version) FROM attendance_revisions p
+          WHERE p.session_id = s.id AND p.version < r.version AND p.action = 'publish'
+        )
+        LEFT JOIN json_each(prior.marks) previous_mark ON previous_mark.value ->> '$.studentId' = roster.student_id
+        WHERE roster.student_id = ?
+        ORDER BY r.created_at, r.rowid
+      `).all(student);
+      const excuses = db.prepare(`
+        SELECT id, first_date AS firstDate, last_date AS lastDate, reason, created_at AS createdAt
+        FROM attendance_excuse_ranges WHERE student_id = ? ORDER BY id DESC
+      `).all(student);
+      const contacts = db.prepare(`
+        SELECT assignment.subject, account.username
+        FROM attendance_assignments assignment
+        JOIN attendance_students student ON student.section_id = assignment.section_id
+        LEFT JOIN accounts account ON CAST(account.id AS TEXT) = assignment.teacher_key AND account.role = 'teacher'
+        WHERE student.id = ? ORDER BY assignment.subject, account.username
+      `).all(student);
+      const goals = db.prepare(`
+        SELECT subject_key AS subjectKey, target FROM attendance_student_goals WHERE student_id = ?
+      `).all(student);
+      const readThrough = db.prepare('SELECT read_through FROM attendance_student_inbox WHERE student_id = ?')
+        .get(student)?.read_through ?? null;
+      return { revisions, excuses, contacts, goals, readThrough };
+    },
+
+    setStudentGoal(studentId, { subject, target } = {}) {
+      const student = positiveId(studentId, 'Student ID');
+      const key = requiredText(subject, 'Subject').toLowerCase();
+      const subjects = db.prepare(`
+        SELECT a.subject FROM attendance_assignments a
+        JOIN attendance_students st ON st.section_id = a.section_id WHERE st.id = ?
+        UNION
+        SELECT a.subject FROM attendance_session_roster roster
+        JOIN attendance_sessions s ON s.id = roster.session_id
+        JOIN attendance_assignments a ON a.id = s.assignment_id WHERE roster.student_id = ?
+      `).all(student, student);
+      if (!subjects.some(item => item.subject.toLowerCase() === key)) fail(404, 'Subject not found.');
+      if (target === null) {
+        db.prepare('DELETE FROM attendance_student_goals WHERE student_id = ? AND subject_key = ?').run(student, key);
+      } else {
+        if (!Number.isInteger(target) || target < 1 || target > 100) fail(400, 'Enter a whole percentage from 1 to 100.');
+        db.prepare(`
+          INSERT INTO attendance_student_goals (student_id, subject_key, target) VALUES (?, ?, ?)
+          ON CONFLICT (student_id, subject_key) DO UPDATE SET target = excluded.target
+        `).run(student, key, target);
+      }
+      return { subjectKey: key, target };
+    },
+
+    markStudentInboxRead(studentId, through) {
+      const student = positiveId(studentId, 'Student ID');
+      const timestamp = typeof through === 'string' ? Date.parse(through) : NaN;
+      if (!Number.isFinite(timestamp) || timestamp > Date.now() || new Date(timestamp).toISOString() !== through) {
+        fail(400, 'Invalid inbox date.');
+      }
+      return db.prepare(`
+        INSERT INTO attendance_student_inbox (student_id, read_through) VALUES (?, ?)
+        ON CONFLICT (student_id) DO UPDATE SET read_through = MAX(read_through, excluded.read_through)
+        RETURNING read_through AS readThrough
+      `).get(student, through);
     },
 
     studentAttendance(studentId) {
