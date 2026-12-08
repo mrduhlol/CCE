@@ -46,6 +46,10 @@ test('demo accounts authenticate and portal permissions follow the session', asy
   assert.equal((await request('/api/admin/setup', { cookie: admin })).status, 200);
   assert.equal((await request('/api/sessions', { cookie: student })).status, 403);
   assert.equal((await request('/api/student', { cookie: teacher })).status, 403);
+  assert.equal((await request('/api/student/tools', { cookie: teacher })).status, 403);
+  assert.equal((await request('/api/student/goal', { method: 'PUT', cookie: teacher,
+    body: { subject: 'Data Structures', target: 90 } })).status, 403);
+  assert.equal((await request('/api/student/tools')).status, 401);
 
   await request('/api/logout', { method: 'POST', cookie: admin });
   assert.equal((await request('/api/admin/setup', { cookie: admin })).status, 401);
@@ -115,6 +119,25 @@ test('manual attendance stays hidden until published, supports correction and re
   assert.equal(updated.missed[0].date, '2026-12-03');
   assert.deepEqual(updated.history.map(entry => entry.status), ['absent']);
   assert.ok(Date.parse(updated.history[0].publishedAt) >= Date.parse(visible.data.history[0].publishedAt));
+  const studentTools = (await request('/api/student/tools', { cookie: student })).data;
+  assert.deepEqual(studentTools.revisions.map(({ action, status }) => ({ action, status })),
+    [{ action: 'publish', status: 'present' }, { action: 'publish', status: 'absent' }]);
+  assert.ok(studentTools.contacts.some(item => item.subject === 'Data Structures' && item.teacher === 'teacher'));
+  assert.ok(studentTools.revisions.every(item => !('photo' in item) && !('marks' in item) && !('actorId' in item)));
+
+  const goal = (subject, target) => request('/api/student/goal', { method: 'PUT', cookie: student, body: { subject, target } });
+  assert.equal((await goal('Another section', 90)).status, 404);
+  assert.equal((await goal('Data Structures', 110)).status, 400);
+  assert.deepEqual((await goal('Data Structures', 90)).data, { subjectKey: 'data structures', target: 90 });
+  const through = studentTools.revisions.at(-1).publishedAt;
+  const markRead = value => request('/api/student/inbox', { method: 'PUT', cookie: student, body: { through: value } });
+  assert.deepEqual((await markRead(through)).data, { readThrough: through });
+  assert.deepEqual((await markRead('2020-01-01T00:00:00.000Z')).data, { readThrough: through });
+  const afterLogin = (await request('/api/student/tools', { cookie: await login('student') })).data;
+  assert.deepEqual(afterLogin.goals, [{ subjectKey: 'data structures', target: 90 }]);
+  assert.equal(afterLogin.readThrough, through);
+  await goal('data structures', null);
+  assert.deepEqual((await request('/api/student/tools', { cookie: student })).data.goals, []);
 });
 
 test('duplicate schedule and attendance submissions are handled and CSV roster import is admin-only', async t => {
