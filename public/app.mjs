@@ -25,7 +25,8 @@ const roles = {
     load: () => import('./teacher.mjs') },
   student: { name: 'Student', title: 'My attendance',
     description: 'See where you stand and check the classes behind each total.',
-    sections: [['Overview', '#overall-heading'], ['By subject', '#subjects-heading'], ['Class history', '#records-heading']],
+    sections: [['Overview', '#overall-heading'], ['By subject', '#subjects-heading'], ['Class history', '#records-heading'],
+      ['Inbox', '#student-inbox > summary'], ['Attendance tools', '.student-tools-grid']],
     load: () => import('./student.mjs') },
 };
 
@@ -113,7 +114,7 @@ async function show(user, { focus = false, destination = null } = {}) {
   const links = role.sections.map(([name, selector], index) =>
     h('button', { type: 'button', onclick: () => {
       const target = content.querySelector(selector);
-      if (!target) return show(user, { destination: index });
+      if (!target || target.closest('[hidden]')) return show(user, { destination: index });
       jump(target, index);
     } }, name));
   function jump(target, index) {
