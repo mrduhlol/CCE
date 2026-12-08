@@ -20,9 +20,9 @@ const roles = {
     sections: [['Submissions', '.admin-overview', 'list'], ['Register setup', '.admin-setup', 'settings', 'Setup'],
       ['Corrections', '.correction-inbox', 'inbox']],
     load: () => import('./admin.mjs') },
-  teacher: { name: 'Teacher', title: 'Class register',
-    description: 'Take attendance and review student corrections.',
-    sections: [['Teaching sessions', '.teacher-sessions', 'calendar', 'Classes'], ['Corrections', '.correction-inbox', 'inbox']],
+  teacher: { name: 'Teacher', title: 'Teaching desk',
+    description: 'Class registers and student correction requests.',
+    sections: [],
     load: () => import('./teacher.mjs') },
   student: { name: 'Student', title: 'My attendance',
     description: 'Your attendance, by subject and class.',
@@ -152,7 +152,7 @@ async function show(user, { focus = false, destination = null } = {}) {
     target.focus({ preventScroll: true });
     target.scrollIntoView({ block: 'start' });
   }
-  links[destination ?? 0].setAttribute('aria-current', 'location');
+  links[destination ?? 0]?.setAttribute('aria-current', 'location');
   navigation.append(...links);
   const guardedApi = async (...args) => {
     if (!current()) throw new Error('This portal has been closed.');
@@ -226,6 +226,7 @@ login.addEventListener('submit', async event => {
 });
 
 logout.addEventListener('click', async () => {
+  if (portal.firstElementChild?.dispatchEvent(new Event('portal:leave', { cancelable: true })) === false) return;
   logout.disabled = true;
   try {
     await api('/api/logout', { method: 'POST' });
