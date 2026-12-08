@@ -308,10 +308,10 @@ function renderSemester({ h, api, data, tools, semester, today, current, request
           overall.held ? `${overall.attended} of ${overall.held} attended · ${overallStanding.label}` :
             'No counted classes yet.'),
         summary('College requirement', `${required}%`, `${minimumAttendance}% minimum requirement`),
-        summary('Subjects below college requirement', String(belowCount),
+        summary(`Subjects below ${required}%`, String(belowCount),
           `${belowMinimumCount} below the minimum`, belowCount || belowMinimumCount ? 'below' : null))),
-    weeklyRecap(h, history, data.assignedSubjects, semester, through),
     overview,
+    weeklyRecap(h, history, data.assignedSubjects, semester, through),
     h('section', { className: 'student-subject-section', 'aria-labelledby': 'subjects-heading' },
       h('h2', { id: 'subjects-heading' }, 'By subject'),
       subjects.length ? cards : h('p', { className: 'muted' }, 'No subjects in this semester.')),
@@ -424,7 +424,7 @@ export async function render({ root, api, h, user, notify = () => {}, signal }) 
       if (!showingSample) syncInbox();
     } }, 'View sample attendance');
     const sampleNotice = h('p', { className: 'student-sample-notice', role: 'status', hidden: true },
-      'Sample attendance is view-only.');
+      'Sample records · Read-only');
     const dashboard = h('div', { className: 'student-semester-content' });
 
     function refresh(updateOptions = false) {
@@ -435,7 +435,7 @@ export async function render({ root, api, h, user, notify = () => {}, signal }) 
       if (updateOptions) {
         selector.replaceChildren(...terms.map(item => h('option', { value: item.start },
           `${item.label}${item.start === current.start ? ' · Current' : ''}`)));
-        if (demo) demo.textContent = showingSample ? 'Back to my attendance' : 'View sample attendance';
+        if (demo) demo.textContent = showingSample ? 'Exit sample' : 'View sample attendance';
         sampleNotice.hidden = !showingSample;
         inbox.panel.hidden = showingSample;
       }
@@ -450,8 +450,10 @@ export async function render({ root, api, h, user, notify = () => {}, signal }) 
       openClass = rendered.openRecord;
     }
 
-    const page = h('div', { className: 'student-dashboard' }, h('div', { className: 'student-toolbar' },
-      h('label', { htmlFor: 'student-semester' }, 'Semester', selector), demo), inbox.panel, sampleNotice, dashboard);
+    const page = h('div', { className: 'student-dashboard' },
+      h('div', { className: 'student-controls' }, h('div', { className: 'student-toolbar' },
+        h('label', { htmlFor: 'student-semester' }, 'Semester', selector), demo), inbox.panel),
+      sampleNotice, dashboard);
     refresh(true);
     root.replaceChildren(page);
     const poll = setInterval(syncInbox, 60_000);
