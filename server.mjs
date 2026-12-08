@@ -17,6 +17,7 @@ const assets = new Map([
   ['/student.mjs', ['student.mjs', 'text/javascript; charset=utf-8']],
   ['/student-chart.mjs', ['student-chart.mjs', 'text/javascript; charset=utf-8']],
   ['/student-demo.mjs', ['student-demo.mjs', 'text/javascript; charset=utf-8']],
+  ['/student-tools.mjs', ['student-tools.mjs', 'text/javascript; charset=utf-8']],
   ['/style.css', ['style.css', 'text/css; charset=utf-8']],
   ['/cce-crest.png', ['cce-crest.png', 'image/png']],
   ['/student-portal.webp', ['student-portal.webp', 'image/webp']],
@@ -110,7 +111,7 @@ function localDemoPasswords(file) {
   return JSON.parse(readFileSync(file, 'utf8'));
 }
 
-export function createApp({ database = ':memory:', seedDemo = true, demoPasswords, holidays = [] } = {}) {
+export function createApp({ database = ':memory:', seedDemo = true, demoPasswords, holidays = [], subjectContacts = {} } = {}) {
   if (database !== ':memory:') mkdirSync(dirname(database), { recursive: true });
   const db = new DatabaseSync(database);
   db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;');
@@ -170,6 +171,27 @@ export function createApp({ database = ':memory:', seedDemo = true, demoPassword
       if (method === 'GET' && path === '/api/student') {
         requireRole(user, 'student');
         return json(res, { ...attendance.studentAttendance(user.studentId), canViewDemo: demoStudent?.id === user.id, holidays });
+      }
+      if (method === 'GET' && path === '/api/student/tools') {
+        requireRole(user, 'student');
+        const tools = attendance.studentTools(user.studentId);
+        const contacts = tools.contacts.map(({ subject, username }) => {
+          const contact = username && Object.hasOwn(subjectContacts, username) ? subjectContacts[username] : null;
+          return {
+            subject,
+            teacher: typeof contact?.name === 'string' && contact.name.trim() || username,
+            channel: typeof contact?.channel === 'string' && contact.channel.trim() || 'Contact the college office.',
+          };
+        });
+        return json(res, { ...tools, contacts });
+      }
+      if (method === 'PUT' && (path === '/api/student/goal' || path === '/api/student/inbox')) {
+        requireRole(user, 'student');
+        const body = await readJson(req, 16 * 1024);
+        user = auth.current(req);
+        requireRole(user, 'student');
+        return json(res, path === '/api/student/goal' ? attendance.setStudentGoal(user.studentId, body) :
+          attendance.markStudentInboxRead(user.studentId, body.through));
       }
       if (method === 'GET' && path === '/api/corrections') {
         requireRole(user, 'student', 'teacher', 'admin');
@@ -270,6 +292,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const { server } = createApp({
     database: resolve(directory, 'attendance.sqlite'),
     demoPasswords: localDemoPasswords(loginFile),
+    subjectContacts: JSON.parse(process.env.CCE_SUBJECT_CONTACTS ?? '{}') ?? {},
     holidays: (process.env.CCE_HOLIDAYS ?? '').split(',').map(date => date.trim()).filter(date => {
       const timestamp = Date.parse(date);
       return /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(timestamp) &&
