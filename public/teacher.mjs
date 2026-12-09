@@ -689,11 +689,33 @@ export async function render({ root, api, h, notify, signal }) {
       function chooseCorners({ src, image }, request) {
         const { naturalWidth, naturalHeight } = image;
         const scale = Math.min(1, 720 / Math.max(naturalWidth, naturalHeight));
+        const corners = [];
+        let keyboardPoint;
+        let scanning = false;
         const canvas = h('canvas', {
           className: 'teacher-photo-preview',
           width: Math.max(1, Math.round(naturalWidth * scale)),
           height: Math.max(1, Math.round(naturalHeight * scale)),
-          'aria-label': 'Register photo preview. You can also enter corner coordinates below.',
+          tabindex: '0',
+          'aria-label': 'Register photo. Use arrow keys to move the corner and Enter to set it.',
+          onkeydown: event => {
+            const moves = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+            const move = moves[event.key];
+            if ((!move && event.key !== 'Enter' && event.key !== ' ') || scanning || corners.length === 4) return;
+            event.preventDefault();
+            const fromRight = corners.length === 1 || corners.length === 2;
+            keyboardPoint ??= { x: naturalWidth * (fromRight ? .9 : .1), y: naturalHeight * (corners.length >= 2 ? .9 : .1) };
+            if (!move) {
+              addCorner(keyboardPoint.x, keyboardPoint.y);
+              return;
+            }
+            const step = (event.shiftKey ? 12 : 1) / scale;
+            keyboardPoint.x = Math.min(naturalWidth, Math.max(0, keyboardPoint.x + move[0] * step));
+            keyboardPoint.y = Math.min(naturalHeight, Math.max(0, keyboardPoint.y + move[1] * step));
+            feedback.textContent = `X ${Math.round(keyboardPoint.x)}, Y ${Math.round(keyboardPoint.y)}`;
+            redraw();
+          },
+          onblur: () => { keyboardPoint = undefined; redraw(); },
           onclick: event => {
             const bounds = canvas.getBoundingClientRect();
             addCorner((event.clientX - bounds.left) / bounds.width * naturalWidth,
@@ -701,8 +723,6 @@ export async function render({ root, api, h, notify, signal }) {
           },
         });
         const ctx = canvas.getContext('2d');
-        const corners = [];
-        let scanning = false;
         const prompt = h('p', { role: 'status' });
         const feedback = h('p', { role: 'status' });
         const x = h('input', { type: 'number', min: 0, max: naturalWidth });
@@ -719,6 +739,7 @@ export async function render({ root, api, h, notify, signal }) {
         });
         const undo = button('Undo last corner', () => {
           corners.pop();
+          keyboardPoint = undefined;
           feedback.textContent = '';
           redraw();
         });
@@ -764,6 +785,7 @@ export async function render({ root, api, h, notify, signal }) {
         function addCorner(px, py) {
           if (scanning || corners.length === 4) return;
           corners.push({ x: px, y: py });
+          keyboardPoint = undefined;
           x.value = y.value = feedback.textContent = '';
           redraw();
         }
@@ -783,6 +805,21 @@ export async function render({ root, api, h, notify, signal }) {
             ctx.fillStyle = '#fff';
             ctx.fillText(String(index + 1), px, py);
           }
+          if (keyboardPoint) {
+            const px = keyboardPoint.x * canvas.width / naturalWidth;
+            const py = keyboardPoint.y * canvas.height / naturalHeight;
+            ctx.beginPath();
+            ctx.moveTo(px - 9, py);
+            ctx.lineTo(px + 9, py);
+            ctx.moveTo(px, py - 9);
+            ctx.lineTo(px, py + 9);
+            ctx.strokeStyle = '#fff';
+            ctx.lineWidth = 4;
+            ctx.stroke();
+            ctx.strokeStyle = '#002c53';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+          }
           const complete = corners.length === 4;
           prompt.textContent = complete ? 'Four corners selected.' : `Select the ${cornerLabels[corners.length]} page corner.`;
           undo.disabled = scanning || !corners.length;
@@ -791,7 +828,8 @@ export async function render({ root, api, h, notify, signal }) {
         }
 
         redraw();
-        scanArea.replaceChildren(prompt, canvas, h('details', {},
+        scanArea.replaceChildren(prompt, canvas, h('p', { className: 'muted' },
+          'With the photo focused, move the crosshair with the arrow keys and press Enter to set a corner.'), h('details', {},
           h('summary', {}, 'Enter source pixel coordinates'),
           h('label', {}, 'X coordinate', x),
           h('label', {}, 'Y coordinate', y),
@@ -801,9 +839,13 @@ export async function render({ root, api, h, notify, signal }) {
     }
 
     if (canScan && !cancelled) showScan();
+    const openScanner = canScan && !cancelled && button('Go to photo scan', () => {
+      scanPanel.open = true;
+      scanPanel.querySelector('summary').focus();
+    });
     const rosterSection = h('section', { className: 'panel teacher-roster' },
       h('div', { className: 'section-heading' }, h('h2', {}, cancelled ? 'Attendance' : 'Attendance entry'),
-        !cancelled && session.roster.length ? markUnmarked : null),
+        h('div', { className: 'actions' }, openScanner, !cancelled && session.roster.length ? markUnmarked : null)),
       h('div', { className: 'teacher-roster-progress' }, progress, meter), tally,
     );
     if (session.roster.length) {
