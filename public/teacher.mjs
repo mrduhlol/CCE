@@ -358,7 +358,7 @@ export async function render({ root, api, h, notify, signal }) {
           h('label', {}, 'Subject', subject), h('label', {}, 'Status', status), clear), count, rows, empty));
       refresh();
       if (returnToSession) {
-        (rows.querySelector(`[data-session-id="${returnToSession}"]`) ?? paneButtons.get('queue')).focus({ preventScroll: true });
+        (rows.querySelector(`[data-session-id="${returnToSession}"]`) ?? paneButtons.get('queue')).focus();
         returnToSession = undefined;
       }
     } catch (error) {
@@ -373,6 +373,7 @@ export async function render({ root, api, h, notify, signal }) {
     let photo = session.photo;
     let photoCorners = session.photoCorners;
     let saving = false;
+    let stale = false;
     const marks = new Map(session.marks.map(({ studentId, status }) => [studentId, status]));
     const flags = new Map((session.review ?? []).map(id => [id, { message: 'Review this mark against the attached photo.' }]));
     const scans = new Map();
@@ -397,6 +398,9 @@ export async function render({ root, api, h, notify, signal }) {
     });
     const draft = button('Save draft', () => save(false));
     const publish = button('Publish attendance', () => save(true), { className: 'primary' });
+    const compare = button('Compare saved changes', compareSaved);
+    const conflict = h('div', { className: 'notice', hidden: true },
+      h('p', {}, 'This register changed since you opened it. Compare the saved changes before trying again.'), compare);
     const fieldset = h('fieldset', { className: 'teacher-editor-fields' });
     const rows = new Map();
     const searchRoster = h('input', { type: 'search', placeholder: 'Name or roll number', oninput: filterRoster });
@@ -464,7 +468,8 @@ export async function render({ root, api, h, notify, signal }) {
       else window.removeEventListener('beforeunload', beforeUnload);
       if (!saving) saveStatus.textContent = dirty() ? 'Unsaved changes' :
         session.state === 'in_review' ? 'Draft saved' : session.state === 'published' ? 'Attendance published' : '';
-      publish.disabled = saving || remaining > 0 || !session.roster.length || flags.size > 0 ||
+      draft.disabled = saving || stale;
+      publish.disabled = saving || stale || remaining > 0 || !session.roster.length || flags.size > 0 ||
         (hasPublication() && !reason.value.trim());
       markUnmarked.disabled = !session.roster.some(({ id }) => !marks.has(id) && !flags.has(id));
     }
@@ -486,7 +491,9 @@ export async function render({ root, api, h, notify, signal }) {
         flags.delete(studentId);
         updateRow(studentId);
         updateProgress();
-      }));
+        const next = [...rows.values()].find(item => !item.row.hidden && item.row.querySelector('.teacher-row-review button'));
+        (row.hidden ? next?.select ?? filterMark : select).focus();
+      }, { 'aria-label': `Confirm mark for ${session.roster.find(student => student.id === studentId).name}` }));
     }
 
     function updateDetails() {
@@ -517,8 +524,70 @@ export async function render({ root, api, h, notify, signal }) {
       updateProgress();
     }
 
+    async function compareSaved() {
+      if (saving) return;
+      saving = fieldset.disabled = back.disabled = true;
+      try {
+        const latest = await api(`/api/sessions/${session.id}`);
+        if (latest.state === 'cancelled') {
+          conflict.replaceChildren(h('p', {}, 'This class was cancelled. Your edits are still available for reference.'));
+          return;
+        }
+        if (latest.roster.length !== session.roster.length || latest.roster.some(student => !rows.has(student.id))) {
+          conflict.replaceChildren(h('p', {}, 'The saved roster changed. Keep this register open while you check the new roster.'));
+          return;
+        }
+        const base = new Map(session.marks.map(mark => [mark.studentId, mark.status]));
+        const saved = new Map(latest.marks.map(mark => [mark.studentId, mark.status]));
+        const baseReview = new Set(session.review);
+        const savedReview = new Set(latest.review);
+        const takeSaved = [];
+        const differences = [];
+        for (const { id, name, rollNumber } of session.roster) {
+          const localChanged = marks.get(id) !== base.get(id) || flags.has(id) !== baseReview.has(id);
+          const savedChanged = saved.get(id) !== base.get(id) || savedReview.has(id) !== baseReview.has(id);
+          if (!localChanged) takeSaved.push(id);
+          else if (savedChanged && (marks.get(id) !== saved.get(id) || flags.has(id) !== savedReview.has(id))) {
+            const describe = (mark, needsReview) => markLabels[mark ?? ''] + (needsReview ? ' (needs review)' : '');
+            differences.push(`${name} (${rollNumber}): saved ${describe(saved.get(id), savedReview.has(id))}, yours ${describe(marks.get(id), flags.has(id))}`);
+          }
+        }
+        const samePhoto = (first, second) => first.photo === second.photo &&
+          JSON.stringify(first.photoCorners) === JSON.stringify(second.photoCorners);
+        const localPhoto = { photo, photoCorners };
+        const changedPhoto = !samePhoto(localPhoto, session);
+        if (changedPhoto && !samePhoto(latest, session) && !samePhoto(localPhoto, latest)) {
+          differences.push('The saved register has a different photo or crop.');
+        }
+        if (differences.length && !window.confirm(`Both versions changed these items:\n\n${differences.join('\n')}\n\nKeep your edits for these items? You can review everything before saving.`)) return;
+        for (const id of takeSaved) {
+          if (saved.has(id)) marks.set(id, saved.get(id));
+          else marks.delete(id);
+          if (savedReview.has(id)) flags.set(id, { message: 'Review this mark against the attached photo.' });
+          else flags.delete(id);
+        }
+        if (!changedPhoto && !samePhoto(localPhoto, latest)) {
+          photo = latest.photo;
+          photoCorners = latest.photoCorners;
+          scans.clear();
+        }
+        session = latest;
+        stale = false;
+        conflict.hidden = true;
+        for (const id of rows.keys()) updateRow(id);
+        updateDetails();
+        notify('Saved changes loaded. Review the roster before saving.');
+        heading.focus();
+      } catch (error) {
+        report(error, 'The saved register could not be opened.');
+      } finally {
+        saving = fieldset.disabled = back.disabled = false;
+        updateProgress();
+      }
+    }
+
     async function save(publishing) {
-      if (saving || (publishing && publish.disabled)) return;
+      if (saving || stale || (publishing && publish.disabled)) return;
       const body = {
         version: session.version,
         publish: publishing,
@@ -538,11 +607,16 @@ export async function render({ root, api, h, notify, signal }) {
         updateDetails();
         notify(publishing ? 'Attendance published.' : 'Draft saved.');
       } catch (error) {
+        if (error.status === 409) {
+          stale = true;
+          conflict.hidden = false;
+        }
         report(error, 'Attendance could not be saved.');
       } finally {
         saving = false;
         fieldset.disabled = back.disabled = false;
         updateProgress();
+        if (stale) compare.focus();
       }
     }
 
@@ -745,7 +819,7 @@ export async function render({ root, api, h, notify, signal }) {
     fieldset.append(h('div', { className: 'teacher-editor-layout' }, rosterSection, h('aside', { className: 'teacher-editor-tools' },
       canScan && !cancelled && scanPanel, !canScan && !cancelled && session.roster.length ? h('p', { className: 'muted' },
         `Register scanning supports up to ${maxRows} students. Enter attendance in the roster.`) : null, attached, history)));
-    if (!cancelled) fieldset.append(reasonField, h('div', { className: 'actions editor-actions' }, saveStatus, draft, publish));
+    if (!cancelled) fieldset.append(conflict, reasonField, h('div', { className: 'actions editor-actions' }, saveStatus, draft, publish));
     updateDetails();
     const heading = h('h2', { tabindex: '-1' }, session.subject);
     view.replaceChildren(back, h('div', { className: 'teacher-editor-heading' },
