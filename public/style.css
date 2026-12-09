@@ -651,8 +651,22 @@ button.student-calendar-day:hover:not(:disabled) { color: var(--day-number, var(
 .teacher-brief button.primary:hover:not(:disabled) { background: #ffad6d; }
 .teacher-brief :focus-visible { outline-color: #fff; }
 .teacher-register-panel { border: 1px solid var(--rule); border-radius: var(--radius); background: var(--sheet); padding: clamp(.8rem, 2vw, 1.25rem); }
-.teacher-register-panel > h2 { margin-block-end: .65rem; }
-.teacher-date-group > h3 { margin: .55rem 0 0; }
+.teacher-register-panel > h2 { margin-block-end: .75rem; }
+.teacher-register-panel .teacher-filters { display: grid; grid-template-columns: minmax(0, 1.5fr) repeat(3, minmax(0, 1fr)); }
+.teacher-register-panel .teacher-filters > button { justify-self: start; }
+.teacher-date-group { border-block-start: 1px solid var(--rule); }
+.teacher-view .teacher-date-group > h3 { margin: 0; padding-block: .75rem .25rem; color: var(--muted); font-size: .79rem; font-weight: 720; }
+@media (min-width: 46rem) {
+  .teacher-date-group { display: grid; grid-template-columns: minmax(7rem, .9fr) minmax(0, 5fr); gap: 0 1rem; }
+  .teacher-view .teacher-date-group > h3 { padding-block-start: 1.1rem; }
+  .teacher-date-group > .teacher-session { grid-column: 2; }
+}
+@media (max-width: 45.99rem) {
+  .teacher-register-panel .teacher-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .teacher-register-panel .teacher-filters > :first-child { grid-column: 1 / -1; }
+  .teacher-queue-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .teacher-queue-tabs button { padding-inline: .35rem; font-size: .86rem; }
+}
 .teacher-request-list > details > summary { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .25rem .6rem; }
 .teacher-request-list > details > summary small { display: block; color: var(--muted); }
 .teacher-session {
@@ -664,6 +678,7 @@ button.student-calendar-day:hover:not(:disabled) { color: var(--day-number, var(
   border-block-end: 1px solid var(--rule);
 }
 .teacher-session h3 { margin: 0 0 .25rem; }
+.teacher-session:last-child { border-block-end: 0; }
 .teacher-session-copy { flex: 1 1 auto; }
 .teacher-session-copy p { font-size: .91rem; }
 .teacher-session-actions, .teacher-editor-heading { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .65rem; }
