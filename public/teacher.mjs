@@ -162,7 +162,7 @@ export async function render({ root, api, h, notify, signal }) {
     if (!mayLeave()) event.preventDefault();
   }, { signal });
 
-  async function showSessions() {
+  async function showSessions({ focusInbox = false } = {}) {
     const loading = h('p', { role: 'status' }, 'Loading sessions…');
     const list = h('section', { className: 'teacher-sessions', id: 'teacher-register-queue' }, loading);
     const corrections = h('section', { className: 'panel correction-inbox', id: 'teacher-correction-inbox' });
@@ -193,22 +193,25 @@ export async function render({ root, api, h, notify, signal }) {
       const requestQuery = h('input', { type: 'search', value: requestSearch, placeholder: 'Student, roll number or subject',
         oninput: event => { requestSearch = event.target.value; updateRequests(); } });
       const requestsByRow = new Map();
-      corrections.append(h('h2', {}, 'Correction requests'), h('div', { className: 'filters teacher-filters' },
+      const inboxHeading = h('h2', { tabindex: '-1' }, 'Correction requests');
+      corrections.append(inboxHeading, h('div', { className: 'filters teacher-filters' },
         h('label', {}, 'Search requests', requestQuery), h('label', {}, 'Request status', requestFilter)),
       requestResult, noRequests, requestList);
       for (const request of requests) {
         const summary = h('summary', {},
-          h('span', {}, h('strong', {}, request.studentName), h('small', {}, `${request.subject} · ${request.date} · Period ${request.period}`)),
+          h('span', {}, h('strong', {}, request.studentName), h('small', {}, request.subject, ' · ',
+            h('time', { datetime: request.date }, classDay.format(Date.parse(request.date))), ` · Period ${request.period}`)),
           h('span', { className: 'badge', 'data-state': request.state === 'pending' ? 'in_review' :
             request.state === 'approved' ? 'published' : 'cancelled' },
           request.state[0].toUpperCase() + request.state.slice(1)));
+        const message = h('div', {}, h('h3', {}, 'Student request'), h('p', {}, request.reason));
         if (request.state !== 'pending') {
-          requestsByRow.set(request, h('details', {}, summary, h('p', {}, request.reason),
-            request.decisionReason && h('p', { className: 'muted' }, `Decision: ${request.decisionReason}`)));
+          requestsByRow.set(request, h('details', {}, summary, h('div', { className: 'teacher-request-body' }, message,
+            request.decisionReason && h('div', {}, h('h3', {}, 'Decision reason'), h('p', {}, request.decisionReason)))));
           continue;
         }
         const reason = h('textarea', { required: true, rows: 2, maxlength: 750 });
-        const evidence = h('div');
+        const evidence = h('div', { className: 'teacher-request-evidence', 'aria-live': 'polite' });
         const open = button('View recorded mark', async () => {
           open.disabled = true;
           try {
@@ -241,7 +244,7 @@ export async function render({ root, api, h, notify, signal }) {
             open.disabled = false;
           }
         });
-        const approve = h('button', { type: 'submit', value: 'approved' }, 'Approve and mark present');
+        const approve = h('button', { type: 'submit', value: 'approved', className: 'primary' }, 'Approve and mark present');
         const decline = h('button', { type: 'submit', value: 'declined' }, 'Decline');
         const form = h('form', { onsubmit: async event => {
           event.preventDefault();
@@ -253,16 +256,15 @@ export async function render({ root, api, h, notify, signal }) {
               method: 'PUT', body: { decision, reason: reason.value },
             });
             notify(decision === 'approved' ? 'Attendance corrected.' : 'Correction request declined.');
-            await showSessions();
+            await showSessions({ focusInbox: activePane === 'corrections' });
           } catch (error) {
             report(error, 'The request could not be resolved.');
           } finally {
             approve.disabled = decline.disabled = false;
           }
         } }, h('label', {}, 'Decision reason', reason), h('div', { className: 'actions' }, approve, decline));
-        requestsByRow.set(request, h('details', {}, summary,
-          h('p', {}, `Roll ${request.rollNumber}, period ${request.period}`),
-          h('p', {}, request.reason), open, evidence, form));
+        requestsByRow.set(request, h('details', {}, summary, h('div', { className: 'teacher-request-body' },
+          h('p', { className: 'muted' }, `Roll number ${request.rollNumber}`), message, open, evidence, form)));
       }
 
       function updateRequests() {
@@ -274,6 +276,7 @@ export async function render({ root, api, h, notify, signal }) {
         noRequests.hidden = visible.length > 0;
       }
       updateRequests();
+      if (focusInbox && activePane === 'corrections') inboxHeading.focus();
 
       const search = h('input', { type: 'search', value: filters.search, placeholder: 'Subject, section or date',
         oninput: event => { filters.search = event.target.value; refresh(); } });
