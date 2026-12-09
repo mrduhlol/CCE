@@ -56,6 +56,7 @@ function navigationIcon(name) {
 
 let generation = 0;
 let portalLifetime;
+let suspendedRegister;
 
 export function h(tag, attrs = {}, ...children) {
   const element = document.createElement(tag);
@@ -108,6 +109,7 @@ async function api(path, { method = 'GET', body } = {}) {
 
 async function show(user, { focus = false, destination = null } = {}) {
   const version = ++generation;
+  suspendedRegister = undefined;
   portalLifetime?.abort();
   const lifetime = new AbortController();
   portalLifetime = lifetime;
@@ -154,16 +156,51 @@ async function show(user, { focus = false, destination = null } = {}) {
   }
   links[destination ?? 0]?.setAttribute('aria-current', 'location');
   navigation.append(...links);
+  const signInAgain = 'Sign in with the same teacher account to continue this register.';
+  async function handleSessionChange() {
+    if (!current() || suspendedRegister) return;
+    if (user.role === 'teacher' && content.querySelector('.teacher-editor-fields')) {
+      const previousFocus = document.activeElement;
+      suspendedRegister = { user, restore() {
+        suspendedRegister = undefined;
+        landing.hidden = true;
+        header.hidden = workspace.hidden = logout.hidden = false;
+        document.body.dataset.portal = user.role;
+        const target = content.contains(previousFocus) ? previousFocus : content.querySelector('.teacher-editor-heading h2');
+        target?.focus();
+        notify('Signed in again. Review your register before saving.');
+      } };
+      landing.hidden = false;
+      header.hidden = workspace.hidden = logout.hidden = true;
+      document.body.dataset.portal = 'landing';
+      login.elements.username.value = user.username;
+      password.focus();
+      notify(signInAgain, 'error');
+    } else {
+      await show(null, { focus: true });
+      notify('Your session ended. Sign in again.', 'error');
+    }
+  }
+  if (user.role === 'teacher') document.addEventListener('visibilitychange', async () => {
+    if (document.hidden || suspendedRegister) return;
+    try {
+      const account = await api('/api/me');
+      if (account?.id !== user.id || account.role !== user.role) await handleSessionChange();
+    } catch {
+      // Keep the register intact during temporary connection failures.
+    }
+  }, { signal: lifetime.signal });
   const guardedApi = async (...args) => {
     if (!current()) throw new Error('This portal has been closed.');
+    if (suspendedRegister) throw new Error(signInAgain);
     try {
       const result = await api(...args);
       if (!current()) throw new Error('This portal has been closed.');
       return result;
     } catch (error) {
       if (current() && error.status === 401) {
-        await show(null, { focus: true });
-        notify('Your session ended. Sign in again.', 'error');
+        await handleSessionChange();
+        if (suspendedRegister) throw new Error(signInAgain);
       }
       throw error;
     }
@@ -208,13 +245,21 @@ login.addEventListener('submit', async event => {
   button.textContent = 'Signing in…';
   notify();
   try {
+    const username = String(form.get('username')).trim();
+    const resume = suspendedRegister;
+    if (resume && username !== resume.user.username) throw new Error('Use the teacher account that opened this register.');
     const user = await api('/api/login', { method: 'POST', body: {
-      username: String(form.get('username')).trim(),
+      username,
       password: String(form.get('password')),
     } });
+    if (resume && (user.id !== resume.user.id || user.role !== resume.user.role)) {
+      await api('/api/logout', { method: 'POST' });
+      throw new Error('Use the teacher account that opened this register.');
+    }
     login.reset();
     setPasswordVisibility(false);
-    await show(user, { focus: true });
+    if (resume) resume.restore();
+    else await show(user, { focus: true });
   } catch (error) {
     notify(error.message, 'error');
     password.focus();
@@ -252,6 +297,7 @@ async function restore() {
 
 window.addEventListener('pagehide', () => {
   portalLifetime?.abort();
+  suspendedRegister = undefined;
   portal.replaceChildren();
   workspace.hidden = true;
   header.hidden = true;
