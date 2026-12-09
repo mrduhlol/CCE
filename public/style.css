@@ -667,8 +667,17 @@ button.student-calendar-day:hover:not(:disabled) { color: var(--day-number, var(
   .teacher-queue-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .teacher-queue-tabs button { padding-inline: .35rem; font-size: .86rem; }
 }
-.teacher-request-list > details > summary { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .25rem .6rem; }
-.teacher-request-list > details > summary small { display: block; color: var(--muted); }
+.teacher-request-list > details > summary { display: grid; grid-template-columns: minmax(0, 1fr) auto .65rem; align-items: center; gap: .25rem .6rem; padding: .55rem .35rem; }
+.teacher-request-list > details > summary small { display: block; margin-block-start: .1rem; color: var(--muted); font-size: .8rem; font-weight: 560; }
+.teacher-request-list > details > summary::after { content: ''; inline-size: .44rem; block-size: .44rem; border: solid currentColor; border-width: 0 2px 2px 0; rotate: -45deg; }
+.teacher-request-list > details[open] > summary::after { rotate: 45deg; }
+.teacher-request-body { display: grid; gap: .75rem; padding: .8rem clamp(.4rem, 2vw, 1.1rem); border: 1px solid var(--rule); border-radius: .55rem; background: var(--paper); }
+.teacher-request-body h3 { margin: 0 0 .25rem; font-size: .86rem; }
+.teacher-request-body p { overflow-wrap: anywhere; }
+.teacher-request-body > button { justify-self: start; }
+.teacher-request-evidence:empty { display: none; }
+.teacher-request-evidence { padding: .6rem .75rem; border-radius: .45rem; background: var(--sheet); }
+.teacher-request-body form { margin: 0; }
 .teacher-session {
   display: flex;
   align-items: center;
@@ -713,6 +722,10 @@ button.student-calendar-day:hover:not(:disabled) { color: var(--day-number, var(
   padding: .6rem 1rem;
 }
 .scan-controls { display: grid; justify-items: start; gap: .65rem; padding-block: .5rem .8rem; }
+.scan-controls > label { min-inline-size: 0; max-inline-size: 100%; }
+.scan-controls > div:last-child:not(:empty) { display: grid; gap: .5rem; inline-size: 100%; }
+.scan-controls > p:empty, .scan-controls > div:last-child:empty { display: none; }
+.scan-controls input::file-selector-button { padding: .35rem .45rem; border: 0; border-radius: .3rem; background: var(--signal); color: var(--navy); font: inherit; }
 .teacher-scan:empty, .teacher-attached-photo:empty { display: none; }
 .teacher-scan h3 { margin: 0; }
 .teacher-scan input[type="file"], .teacher-editor-fields > label { max-inline-size: 32rem; }
