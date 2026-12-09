@@ -630,16 +630,26 @@ button.student-calendar-day:hover:not(:disabled) { color: var(--day-number, var(
 [data-portal="teacher"] .site-main { max-inline-size: 78rem; }
 [data-portal="teacher"] #workspace { display: block; }
 [data-portal="teacher"] .workspace-rail { display: none; }
+[data-portal="teacher"] .site-header { background: var(--navy-deep); color: #fff; }
+[data-portal="teacher"] .wordmark { color: #fff; }
+[data-portal="teacher"] .wordmark-crest { background: var(--sheet); padding: .18rem; border-radius: .35rem; }
+[data-portal="teacher"] .site-header :focus-visible { outline-color: var(--orange); }
+[data-portal="teacher"] .workspace-heading { border-block-end: 0; padding-block-end: 0; }
 .teacher-view { display: grid; gap: 1rem; }
 .teacher-view > button { justify-self: start; }
 .teacher-desk-nav, .teacher-queue-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
-.teacher-desk-nav button[aria-pressed="true"], .teacher-queue-tabs button[aria-pressed="true"] { background: var(--navy); color: #fff; border-color: var(--navy); }
+.teacher-desk-nav { gap: .2rem .75rem; border-block-end: 1px solid var(--rule); }
+.teacher-desk-nav button { border: 0; border-block-end: 3px solid transparent; border-radius: 0; background: transparent; padding-inline: .5rem; }
+.teacher-desk-nav button[aria-pressed="true"] { border-block-end-color: var(--orange); }
+.teacher-queue-tabs button[aria-pressed="true"] { background: var(--navy); color: #fff; border-color: var(--navy); }
 .teacher-nav-count { display: inline-block; min-inline-size: 1.45rem; margin-inline-start: .4rem; padding: .12rem .3rem; border-radius: .4rem; background: var(--signal); color: var(--navy); text-align: center; font-size: .72rem; font-weight: 800; }
 .teacher-sessions { display: grid; gap: 1rem; }
-.teacher-brief { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .7rem 1rem; padding: 1.2rem; border-radius: var(--radius); background: var(--navy-deep); color: #fff; }
+.teacher-brief { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .7rem 1rem; padding: clamp(.9rem, 2.1vw, 1.65rem); border-radius: var(--radius); background: var(--navy-deep); color: #fff; }
+.teacher-brief > div { flex: 1 1 14rem; }
 .teacher-brief p { margin-block-start: .3rem; color: #e1ebf3; }
 .teacher-brief button.primary { background: var(--orange); border-color: var(--orange); color: var(--navy-deep); }
 .teacher-brief button.primary:hover:not(:disabled) { background: #ffad6d; }
+.teacher-brief :focus-visible { outline-color: #fff; }
 .teacher-register-panel { border: 1px solid var(--rule); border-radius: var(--radius); background: var(--sheet); padding: clamp(.8rem, 2vw, 1.25rem); }
 .teacher-register-panel > h2 { margin-block-end: .65rem; }
 .teacher-date-group > h3 { margin: .55rem 0 0; }
