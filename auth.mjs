@@ -127,7 +127,7 @@ export function createAuth(db) {
       return addAccount(details, false);
     },
 
-    login(req, res, credentials) {
+    login(req, res, credentials, requiredRole) {
       const { username, password } = credentials ?? {};
       const now = Date.now();
       // Use the socket peer so changing usernames or request headers cannot reset the limit.
@@ -149,6 +149,9 @@ export function createAuth(db) {
         attempt.count += 1;
         failures.set(peer, attempt);
         return null;
+      }
+      if (requiredRole && account.role !== requiredRole) {
+        throw requestError(403, 'Use a teacher account, or sign in from the main page.');
       }
 
       const token = randomBytes(32).toString('base64url');

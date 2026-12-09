@@ -158,6 +158,8 @@ body[data-portal="landing"] .site-main {
 }
 #landing :focus-visible { outline-color: var(--login-focus); }
 #landing ::selection { background: #ffd9ba; color: var(--login-navy); }
+body[data-sign-in="general"] .teacher-sign-in,
+body[data-sign-in="teacher"] .general-sign-in { display: none; }
 .login-panel {
   display: grid;
   align-content: center;
@@ -225,11 +227,22 @@ body[data-portal="landing"] .site-main {
 #login-form .login-submit:hover:not(:disabled) { background: #f49346; }
 #login-form .login-submit:active:not(:disabled) { background: #e87520; }
 .login-content noscript { display: block; margin-block-start: .75rem; color: var(--login-muted); }
-.login-support { align-self: end; border-block-start: 1px solid var(--rule); color: var(--login-muted); font-size: .87rem; }
+.login-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  column-gap: 1rem;
+  border-block-start: 1px solid var(--rule);
+  color: var(--login-muted);
+  font-size: .87rem;
+}
 .login-support summary { width: fit-content; padding-block: .65rem; }
 .login-support summary:hover { color: var(--login-navy); }
 .login-support summary::marker { color: var(--login-focus); }
 .login-support p { padding-block-end: .45rem; max-inline-size: 26ch; }
+.login-switch { display: inline-flex; align-items: center; min-block-size: 2.75rem; color: var(--login-navy); font-weight: 750; }
+.login-switch:hover { color: var(--login-focus); }
 
 .login-welcome {
   position: relative;
@@ -261,6 +274,23 @@ body[data-portal="landing"] .site-main {
   object-position: center bottom;
 }
 
+body[data-sign-in="teacher"] #landing {
+  grid-template: "art sign-in" / minmax(0, 1.24fr) minmax(0, 1fr);
+  inline-size: min(100%, 75rem);
+  min-block-size: clamp(34rem, 82svh, 42rem);
+  border-radius: 1rem;
+  zoom: 1;
+}
+body[data-sign-in="teacher"] .login-panel { grid-area: sign-in; }
+body[data-sign-in="teacher"] .login-crest { inline-size: 4.8rem; margin-block-end: 1.1rem; }
+body[data-sign-in="teacher"] #login-form .login-submit { border-color: var(--navy); background: var(--navy); color: var(--sheet); }
+body[data-sign-in="teacher"] #login-form .login-submit:hover:not(:disabled) { background: var(--forest-hover); }
+body[data-sign-in="teacher"] #login-form .login-submit:active:not(:disabled) { background: var(--navy-deep); }
+.teacher-login-art {
+  grid-area: art;
+  background: var(--navy-deep) url('./teacher-classroom.webp') center 44% / cover no-repeat;
+}
+
 @media (max-width: 48rem) {
   body[data-portal="landing"] { --login-scale: 1; --login-frame-width: 100%; background: #fff; }
   body[data-portal="landing"] .site-main { padding: 0; align-items: stretch; }
@@ -269,7 +299,6 @@ body[data-portal="landing"] .site-main {
   .login-crest { inline-size: 4.65rem; }
   .login-content h1 { font-size: 2.1rem; }
   .login-intro { margin-block-end: 1.25rem; }
-  .login-support { align-self: start; }
   .login-welcome {
     grid-row: 1;
     grid-template: auto / minmax(0, 1.6fr) minmax(0, 1fr);
@@ -280,6 +309,16 @@ body[data-portal="landing"] .site-main {
   .login-welcome-title { font-size: clamp(1.35rem, 5vw, 2rem); }
   .login-welcome-description { margin-block-start: .55rem; font-size: .8rem; }
   .login-illustration { position: static; grid-area: auto; inline-size: 100%; block-size: auto; max-block-size: 12rem; margin-inline: 0; object-position: right center; }
+  body[data-sign-in="teacher"] #landing {
+    grid-template: "art" auto "sign-in" 1fr / minmax(0, 1fr);
+    min-block-size: 100svh;
+    border-radius: 0;
+  }
+  body[data-sign-in="teacher"] .login-crest { inline-size: 4rem; margin-block-end: .75rem; }
+  .teacher-login-art {
+    min-block-size: clamp(9rem, 41vw, 14rem);
+    background-position: center top;
+  }
 }
 
 #workspace { display: grid; grid-template-columns: 13.25rem minmax(0, 1fr); align-items: start; gap: clamp(1.3rem, 2.1vw, 2.35rem); }

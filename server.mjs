@@ -10,6 +10,7 @@ import { parseRoster } from './roster.mjs';
 
 const assets = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
+  ['/teacher', ['index.html', 'text/html; charset=utf-8']],
   ['/app.mjs', ['app.mjs', 'text/javascript; charset=utf-8']],
   ['/scan.mjs', ['scan.mjs', 'text/javascript; charset=utf-8']],
   ['/admin.mjs', ['admin.mjs', 'text/javascript; charset=utf-8']],
@@ -21,6 +22,7 @@ const assets = new Map([
   ['/style.css', ['style.css', 'text/css; charset=utf-8']],
   ['/cce-crest.png', ['cce-crest.png', 'image/png']],
   ['/student-portal.webp', ['student-portal.webp', 'image/webp']],
+  ['/teacher-classroom.webp', ['teacher-classroom.webp', 'image/webp']],
   ['/manrope.woff2', ['manrope.woff2', 'font/woff2']],
 ]);
 
@@ -154,11 +156,16 @@ export function createApp({ database = ':memory:', seedDemo = true, demoPassword
           throw error;
         }
         res.writeHead(200, { 'Content-Type': type });
+        if (path === '/teacher') {
+          data = data.toString('utf8').replace('data-sign-in="general"', 'data-sign-in="teacher"')
+            .replace('<title>CCE Attendance</title>', '<title>Teacher Sign In | CCE Attendance</title>');
+        }
         return res.end(data);
       }
       if (!path.startsWith('/api/')) fail(404, 'Page not found.');
-      if (method === 'POST' && path === '/api/login') {
-        const user = await auth.login(req, res, await readJson(req, 16 * 1024));
+      if (method === 'POST' && (path === '/api/login' || path === '/api/teacher/login')) {
+        const requiredRole = path === '/api/teacher/login' ? 'teacher' : undefined;
+        const user = await auth.login(req, res, await readJson(req, 16 * 1024), requiredRole);
         if (!user) fail(401, 'The username or password is incorrect.');
         return json(res, user);
       }

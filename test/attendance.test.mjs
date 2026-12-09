@@ -56,6 +56,24 @@ test('demo accounts authenticate and portal permissions follow the session', asy
   assert.equal((await request('/api/me', { cookie: admin })).data, null);
 });
 
+test('teacher sign-in only issues sessions for teacher accounts', async t => {
+  const { request, login } = await fixture(t);
+  const student = await login('student');
+  const rejected = await request('/api/teacher/login', { method: 'POST', cookie: student,
+    body: { username: 'student', password: passwords.student } });
+
+  assert.equal(rejected.status, 403);
+  assert.equal(rejected.cookie, undefined);
+  assert.equal((await request('/api/me', { cookie: student })).data.role, 'student');
+
+  const accepted = await request('/api/teacher/login', { method: 'POST',
+    body: { username: 'teacher', password: passwords.teacher } });
+  assert.equal(accepted.status, 200);
+  assert.equal(accepted.data.role, 'teacher');
+  assert.ok(accepted.cookie);
+  assert.equal((await request('/api/sessions', { cookie: accepted.cookie })).status, 200);
+});
+
 test('manual attendance stays hidden until published, supports correction and reports stats', async t => {
   const { request, login } = await fixture(t);
   const admin = await login('admin');

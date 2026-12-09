@@ -12,7 +12,10 @@ const password = login.elements.password;
 const passwordToggle = document.getElementById('password-toggle');
 const logout = document.getElementById('logout');
 const notice = document.getElementById('notice');
-const isAppPage = location.pathname === '/';
+const isTeacherSignIn = document.body.dataset.signIn === 'teacher';
+const isAppPage = location.pathname === '/' || (location.pathname === '/teacher' && isTeacherSignIn);
+const loginEndpoint = isTeacherSignIn ? '/api/teacher/login' : '/api/login';
+if (isTeacherSignIn) header.querySelector('.wordmark').href = '/teacher';
 
 const roles = {
   admin: { name: 'Administrator', title: 'Attendance by section',
@@ -248,7 +251,7 @@ login.addEventListener('submit', async event => {
     const username = String(form.get('username')).trim();
     const resume = suspendedRegister;
     if (resume && username !== resume.user.username) throw new Error('Use the teacher account that opened this register.');
-    const user = await api('/api/login', { method: 'POST', body: {
+    const user = await api(loginEndpoint, { method: 'POST', body: {
       username,
       password: String(form.get('password')),
     } });
@@ -289,7 +292,7 @@ async function restore() {
   const version = generation;
   try {
     const user = await api('/api/me');
-    if (version === generation) await show(user);
+    if (version === generation) await show(isTeacherSignIn && user?.role !== 'teacher' ? null : user);
   } catch {
     if (version === generation) await show(null);
   }
