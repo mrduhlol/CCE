@@ -4,6 +4,7 @@ const states = {
   published: 'Published',
   cancelled: 'Cancelled',
 };
+const filtersByRoot = new WeakMap();
 
 function fileContents(file) {
   return new Promise((resolve, reject) => {
@@ -32,6 +33,12 @@ export async function render(context) {
   const sectionFilter = h('select', { onchange: drawSessions },
     h('option', { value: '' }, 'All sections'), optionList(setup.sections, item => item.name));
   const search = input('class-search', { type: 'search', placeholder: 'Subject, section or date', oninput: drawSessions });
+  const filters = filtersByRoot.get(root);
+  if (filters) {
+    search.value = filters.search;
+    if ([...sectionFilter.options].some(option => option.value === filters.section)) sectionFilter.value = filters.section;
+    if (Object.hasOwn(states, filters.status)) statusFilter.value = filters.status;
+  }
   const register = h('div', { className: 'admin-register' });
   const resultCount = h('p', { className: 'muted', role: 'status' });
   const countButtons = new Map();
@@ -63,6 +70,7 @@ export async function render(context) {
   }
 
   function drawSessions() {
+    filtersByRoot.set(root, { search: search.value, section: sectionFilter.value, status: statusFilter.value });
     const query = search.value.trim().toLowerCase();
     const visible = sessions.filter(item => (!statusFilter.value || statusFilter.value === item.state) &&
       (!sectionFilter.value || Number(sectionFilter.value) === item.sectionId) &&
@@ -91,10 +99,17 @@ export async function render(context) {
           h('td', { role: 'cell' }, item.state === 'cancelled' ? '—' : h('details', {},
             h('summary', {}, 'Cancel class'),
             formWith('Confirm cancellation', [label('Reason', input('reason', { required: true, maxlength: 500 }))], async data => {
-              const detail = await api(`/api/sessions/${item.id}`);
-              await action(`/api/sessions/${item.id}`, {
-                version: detail.version, reason: data.get('reason'),
-              }, 'DELETE');
+              try {
+                await action(`/api/sessions/${item.id}`, {
+                  version: item.version, reason: data.get('reason'),
+                }, 'DELETE');
+              } catch (error) {
+                if (error.status === 409) {
+                  await render(context);
+                  throw new Error('This class changed since the list loaded. Review the updated list before cancelling.');
+                }
+                throw error;
+              }
             }, 'Class cancelled.')))))))));
   }
 

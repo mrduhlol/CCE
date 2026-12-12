@@ -369,7 +369,7 @@ export function parseRoster(buffer, format) {
       }
     } else if (roll || student || extra) {
       if (!roll || !student || extra) fail(`Invalid roster data in row ${rowNumber}.`);
-      roster.push({ rollNumber, name });
+      roster.push({ rollNumber: roll, name: student });
     }
   }
   if (!rowNumber) fail('Roster header must be roll_number,name.');

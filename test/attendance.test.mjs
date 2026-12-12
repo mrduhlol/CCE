@@ -1,11 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { createAttendance } from '../attendance.mjs';
 import { createApp } from '../server.mjs';
 
 const passwords = { admin: 'admin-test-password', teacher: 'teacher-test-password', student: 'student-test-password' };
 
-async function fixture(t) {
-  const { server } = createApp({ demoPasswords: passwords });
+const registerPhoto = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRaoAAAAASUVORK5CYII=';
+
+async function fixture(t, database) {
+  const { server } = createApp({ database, demoPasswords: passwords });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve())));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -34,7 +41,13 @@ async function fixture(t) {
     return result.cookie;
   }
 
-  return { request, login };
+  async function expectResponse(path, options, status = 200) {
+    const result = await request(path, options);
+    assert.equal(result.status, status, `${options.method ?? 'GET'} ${path}: ${result.data?.error ?? result.status}`);
+    return result.data;
+  }
+
+  return { request, login, expectResponse };
 }
 
 test('demo accounts authenticate and portal permissions follow the session', async t => {
@@ -202,7 +215,7 @@ test('photo drafts stay private, reject stale edits, and accept teacher correcti
   });
   const path = `/api/sessions/${id}`;
   const { data: initial } = await request(path, { cookie: teacher });
-  const photo = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRaoAAAAASUVORK5CYII=';
+  const photo = registerPhoto;
   const marks = initial.roster.map(({ id: studentId }) => ({ studentId, status: 'absent' }));
   const photoCorners = [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }];
   const draft = await request(path, { method: 'PUT', cookie: teacher,
@@ -325,4 +338,194 @@ test('additional teacher and student logins remain scoped to their records', asy
   assert.equal((await request(`/api/corrections/${correction.data.id}`, {
     method: 'PUT', cookie: secondTeacher, body: { decision: 'approved', reason: 'Test scope.' },
   })).status, 403);
+});
+
+test('corrections and approvals share one stored photo and expose only the last publication as evidence', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'cce-attendance-'));
+  const database = join(dir, 'attendance.sqlite');
+  const { expectResponse, login } = await fixture(t, database);
+  const db = new DatabaseSync(database, { readOnly: true });
+  t.after(() => {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const admin = await login('admin');
+  const teacher = await login('teacher');
+  const student = await login('student');
+  const { assignments } = await expectResponse('/api/admin/setup', { cookie: admin });
+  const { id } = await expectResponse('/api/admin/schedule', { method: 'POST', cookie: admin,
+    body: { assignmentId: assignments[0].id, date: '2026-12-14', period: 1 } }, 201);
+  const path = `/api/sessions/${id}`;
+  const read = () => expectResponse(path, { cookie: teacher });
+  let detail = await read();
+  const marks = detail.roster.map(({ id: studentId }) => ({ studentId, status: 'absent' }));
+  const save = body => expectResponse(path, { method: 'PUT', cookie: teacher, body: { version: detail.version, ...body } });
+  detail = await save({ marks, photo: registerPhoto, publish: true });
+
+  for (let i = 0; i < 2; i++) {
+    const filed = await expectResponse('/api/corrections', { method: 'POST', cookie: student,
+      body: { sessionId: id, reason: 'Please check my mark.' } }, 201);
+    await expectResponse(`/api/corrections/${filed.id}`, { method: 'PUT', cookie: admin,
+      body: { decision: 'approved', reason: 'Checked the register.' } });
+    detail = await read();
+    assert.equal(detail.history.at(-1).photo, registerPhoto);
+    assert.ok(detail.history.slice(0, -1).every(entry => entry.photo === null));
+    if (i === 0) detail = await save({ marks, photo: registerPhoto, publish: true, reason: 'Rechecked attendance.' });
+  }
+  assert.deepEqual(detail.history.map(entry => entry.actorUsername), ['teacher', 'admin', 'teacher', 'admin']);
+  assert.deepEqual(db.prepare('SELECT data FROM attendance_photos').all().map(row => row.data), [registerPhoto]);
+  const revisions = db.prepare(`SELECT r.photo, p.data FROM attendance_revisions r
+    LEFT JOIN attendance_photos p ON p.hash = r.photo_hash WHERE r.session_id = ?`).all(id);
+  assert.equal(revisions.length, 4);
+  assert.ok(revisions.every(row => row.photo === null && row.data === registerPhoto));
+  assert.equal(db.prepare('SELECT draft_photo FROM attendance_sessions WHERE id = ?').get(id).draft_photo, null);
+
+  await save({ photo: null });
+  detail = await read();
+  assert.equal(detail.photo, null);
+  assert.deepEqual(detail.history.map(entry => entry.photo), [null, null, null, registerPhoto]);
+  await expectResponse(path, { method: 'DELETE', cookie: admin, body: { version: detail.version, reason: 'Cancelled.' } });
+  detail = await read();
+  assert.equal(detail.history.at(-1).action, 'cancel');
+  assert.deepEqual(detail.history.map(entry => entry.photo), [null, null, null, registerPhoto, null]);
+});
+
+function standalone(t, teacherId = 17) {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec('PRAGMA foreign_keys = ON');
+  const attendance = createAttendance(db);
+  const teacher = { id: teacherId, role: 'teacher' };
+  const { id: sectionId } = attendance.addSection({ name: 'A' });
+  const [profile] = attendance.importRoster(sectionId, [{ rollNumber: '001', name: 'Alex' }]);
+  const { id: assignmentId } = attendance.assignTeacher({ sectionId, teacherId: teacher.id, subject: 'Math' });
+  const schedule = period => attendance.schedule({ assignmentId, date: '2026-12-14', period }).id;
+  return { db, attendance, teacher, student: { studentId: profile.id, role: 'student' }, schedule };
+}
+
+test('legacy inline draft and revision photos can be read, published and approved without an accounts table', t => {
+  const { db, attendance, teacher, student, schedule } = standalone(t);
+  const draftId = schedule(1);
+  const publishedId = schedule(2);
+  const marks = [{ studentId: student.studentId, status: 'absent' }];
+  attendance.save(teacher, draftId, { version: 1, marks });
+  attendance.save(teacher, publishedId, { version: 1, marks, publish: true });
+  // Recreate both the schema and the data layout from before photos were stored by hash.
+  db.exec(`ALTER TABLE attendance_sessions DROP COLUMN draft_photo_hash;
+    ALTER TABLE attendance_revisions DROP COLUMN photo_hash;
+    DROP TABLE attendance_photos;`);
+  db.prepare('UPDATE attendance_sessions SET draft_photo = ?').run(registerPhoto);
+  db.prepare('UPDATE attendance_revisions SET photo = ?').run(registerPhoto);
+  const migrated = createAttendance(db);
+  const draft = migrated.detail(teacher, draftId);
+  assert.equal(draft.photo, registerPhoto);
+  assert.deepEqual(draft.history, []);
+  const published = migrated.save(teacher, draftId, { version: draft.version, publish: true });
+  assert.equal(published.history[0].photo, registerPhoto);
+  const legacy = migrated.detail(teacher, publishedId);
+  assert.deepEqual(legacy.history.map(entry => [entry.photo, entry.actorId, entry.actorUsername]),
+    [[registerPhoto, teacher.id, null]]);
+  const filed = migrated.requestCorrection(student, { sessionId: publishedId, reason: 'Check my mark.' });
+  assert.equal(migrated.decideCorrection(teacher, filed.id, { decision: 'approved', reason: 'Confirmed.' }).state, 'approved');
+  const corrected = migrated.detail(teacher, publishedId);
+  assert.equal(corrected.photo, registerPhoto);
+  assert.deepEqual(corrected.history.map(entry => entry.photo), [null, registerPhoto]);
+  assert.deepEqual(corrected.marks, [{ studentId: student.studentId, status: 'present' }]);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+});
+
+test('draft photo removal preserves shared evidence and releases the last unpublished copy', t => {
+  const { db, attendance, teacher, schedule } = standalone(t);
+  const first = schedule(1);
+  const second = schedule(2);
+  const save = (id, photo) => attendance.save(teacher, id, { version: attendance.detail(teacher, id).version, photo });
+  save(first, registerPhoto);
+  save(second, registerPhoto);
+  save(first, null);
+  assert.equal(attendance.detail(teacher, second).photo, registerPhoto);
+  save(second, null);
+  assert.equal(db.prepare('SELECT count(*) AS count FROM attendance_photos').get().count, 0);
+});
+
+test('standalone student tools return publication history without an accounts table', t => {
+  const { attendance, teacher, student, schedule } = standalone(t);
+  const id = schedule(1);
+  attendance.save(teacher, id, { version: 1, publish: true,
+    marks: [{ studentId: student.studentId, status: 'present' }] });
+  assert.deepEqual(attendance.studentTools(student.studentId).revisions.map(entry => entry.status), ['present']);
+});
+
+test('a standalone teacher with a text ID can approve a correction to their publication', t => {
+  const { attendance, teacher, student, schedule } = standalone(t, 'teacher-id');
+  const id = schedule(1);
+  attendance.save(teacher, id, { version: 1, publish: true,
+    marks: [{ studentId: student.studentId, status: 'absent' }] });
+  const filed = attendance.requestCorrection(student, { sessionId: id, reason: 'Please check the register.' });
+  attendance.decideCorrection(teacher, filed.id, { decision: 'approved', reason: 'Verified.' });
+  const detail = attendance.detail(teacher, id);
+  assert.equal(detail.history.at(-1).actorId, teacher.id);
+  assert.equal(detail.marks[0].status, 'present');
+});
+
+test('section, subject and period accept their maximum lengths, and an empty roster blocks scheduling', async t => {
+  const { expectResponse, login } = await fixture(t);
+  const cookie = await login('admin');
+  const { teachers } = await expectResponse('/api/admin/setup', { cookie });
+  const post = (path, body, status) => expectResponse(`/api/admin/${path}`, { method: 'POST', cookie, body }, status);
+  await post('sections', { name: 'S'.repeat(101) }, 400);
+  const section = await post('sections', { name: 'S'.repeat(100) }, 201);
+  const scope = { sectionId: section.id, teacherId: teachers[0].id };
+  await post('assignments', { ...scope, subject: 'M'.repeat(101) }, 400);
+  const assigned = await post('assignments', { ...scope, subject: 'M'.repeat(100) }, 201);
+  const slot = { assignmentId: assigned.id, date: '2026-12-14', period: 'P'.repeat(32) };
+  const rejected = await post('schedule', slot, 409);
+  assert.equal(rejected.error, 'Import the section roster before scheduling a class.');
+  await post(`sections/${section.id}/roster`, {
+    format: 'csv', contents: Buffer.from('roll_number,name\n001,Alex\n').toString('base64'),
+  }, 200);
+  await post('schedule', { ...slot, period: 'P'.repeat(33) }, 400);
+  const scheduled = await post('schedule', slot, 201);
+  assert.equal(scheduled.period, slot.period);
+  assert.equal((await expectResponse(`/api/sessions/${scheduled.id}`, { cookie })).roster.length, 1);
+});
+
+test('publication, correction, decision, excuse and cancellation reasons accept 1000 characters and reject 1001', async t => {
+  const { expectResponse, login } = await fixture(t);
+  const admin = await login('admin');
+  const teacher = await login('teacher');
+  const student = await login('student');
+  const { assignments } = await expectResponse('/api/admin/setup', { cookie: admin });
+  const { id } = await expectResponse('/api/admin/schedule', { method: 'POST', cookie: admin,
+    body: { assignmentId: assignments[0].id, date: '2026-12-14', period: 1 } }, 201);
+  const sessionPath = `/api/sessions/${id}`;
+  const initial = await expectResponse(sessionPath, { cookie: teacher });
+  const marks = initial.roster.map(({ id: studentId }) => ({ studentId, status: 'absent' }));
+  async function checkReason(path, method, cookie, body, acceptedStatus = 200) {
+    const reason = 'r'.repeat(1000);
+    await expectResponse(path, { method, cookie, body: { ...body, reason: reason + 'r' } }, 400);
+    return expectResponse(path, { method, cookie, body: { ...body, reason } }, acceptedStatus);
+  }
+  const publication = await checkReason(sessionPath, 'PUT', teacher, { version: initial.version, publish: true, marks });
+  const correction = await checkReason(sessionPath, 'PUT', teacher, { version: publication.version, publish: true });
+  const filed = await checkReason('/api/corrections', 'POST', student, { sessionId: id }, 201);
+  await checkReason(`/api/corrections/${filed.id}`, 'PUT', teacher, { decision: 'declined' });
+  await checkReason('/api/admin/excuses', 'POST', admin, {
+    studentId: marks[0].studentId, firstDate: '2026-12-14', lastDate: '2026-12-14',
+  }, 201);
+  await checkReason(sessionPath, 'DELETE', admin, { version: correction.version });
+});
+
+test('publishing without a photo hides earlier evidence while retaining the original revision', t => {
+  const { db, attendance, teacher, student, schedule } = standalone(t);
+  const id = schedule(1);
+  const original = attendance.save(teacher, id, { version: 1, publish: true, photo: registerPhoto,
+    marks: [{ studentId: student.studentId, status: 'absent' }] });
+  attendance.save(teacher, id, { version: original.version, publish: true, photo: null,
+    reason: 'Removed incorrect photo.' });
+  const detail = attendance.detail(teacher, id);
+  assert.equal(detail.photo, null);
+  assert.deepEqual(detail.history.map(entry => entry.photo), [null, null]);
+  assert.equal(db.prepare(`SELECT p.data FROM attendance_revisions r
+    JOIN attendance_photos p ON p.hash = r.photo_hash
+    WHERE r.session_id = ? AND r.version = ?`).get(id, original.version).data, registerPhoto);
 });

@@ -113,6 +113,7 @@ async function api(path, { method = 'GET', body } = {}) {
 async function show(user, { focus = false, destination = null } = {}) {
   const version = ++generation;
   suspendedRegister = undefined;
+  discardRegister.hidden = true;
   portalLifetime?.abort();
   const lifetime = new AbortController();
   portalLifetime = lifetime;
@@ -166,6 +167,7 @@ async function show(user, { focus = false, destination = null } = {}) {
       const previousFocus = document.activeElement;
       suspendedRegister = { user, restore() {
         suspendedRegister = undefined;
+        discardRegister.hidden = true;
         landing.hidden = true;
         header.hidden = workspace.hidden = logout.hidden = false;
         document.body.dataset.portal = user.role;
@@ -177,6 +179,7 @@ async function show(user, { focus = false, destination = null } = {}) {
       header.hidden = workspace.hidden = logout.hidden = true;
       document.body.dataset.portal = 'landing';
       login.elements.username.value = user.username;
+      discardRegister.hidden = false;
       password.focus();
       notify(signInAgain, 'error');
     } else {
@@ -184,13 +187,13 @@ async function show(user, { focus = false, destination = null } = {}) {
       notify('Your session ended. Sign in again.', 'error');
     }
   }
-  if (user.role === 'teacher') document.addEventListener('visibilitychange', async () => {
+  document.addEventListener('visibilitychange', async () => {
     if (document.hidden || suspendedRegister) return;
     try {
       const account = await api('/api/me');
-      if (account?.id !== user.id || account.role !== user.role) await handleSessionChange();
+      if (account?.id !== user.id || account?.role !== user.role) await handleSessionChange();
     } catch {
-      // Keep the register intact during temporary connection failures.
+      // Keep the portal intact during temporary connection failures.
     }
   }, { signal: lifetime.signal });
   const guardedApi = async (...args) => {
@@ -235,6 +238,13 @@ function setPasswordVisibility(visible) {
 
 passwordToggle.hidden = false;
 passwordToggle.addEventListener('click', () => setPasswordVisibility(password.type === 'password'));
+const discardRegister = h('button', { type: 'button', hidden: true, onclick: () => {
+  login.reset();
+  setPasswordVisibility(false);
+  notify();
+  show(null, { focus: true });
+} }, 'Discard register and switch account');
+login.append(discardRegister);
 
 login.addEventListener('submit', async event => {
   event.preventDefault();
@@ -245,6 +255,7 @@ login.addEventListener('submit', async event => {
   const button = login.querySelector('[type="submit"]');
   const form = new FormData(login);
   button.disabled = true;
+  discardRegister.disabled = true;
   button.textContent = 'Signing in…';
   notify();
   try {
@@ -269,6 +280,7 @@ login.addEventListener('submit', async event => {
     password.select();
   } finally {
     button.disabled = false;
+    discardRegister.disabled = false;
     button.textContent = 'Sign in';
   }
 });
@@ -301,6 +313,7 @@ async function restore() {
 window.addEventListener('pagehide', () => {
   portalLifetime?.abort();
   suspendedRegister = undefined;
+  discardRegister.hidden = true;
   portal.replaceChildren();
   workspace.hidden = true;
   header.hidden = true;

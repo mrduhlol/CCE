@@ -256,7 +256,7 @@ export async function render({ root, api, h, notify, signal }) {
               method: 'PUT', body: { decision, reason: reason.value },
             });
             notify(decision === 'approved' ? 'Attendance corrected.' : 'Correction request declined.');
-            await showSessions({ focusInbox: activePane === 'corrections' });
+            if (corrections.parentNode === view) await showSessions({ focusInbox: activePane === 'corrections' });
           } catch (error) {
             report(error, 'The request could not be resolved.');
           } finally {
@@ -382,6 +382,7 @@ export async function render({ root, api, h, notify, signal }) {
     const scans = new Map();
     const hasPublication = () => session.history.some(entry => entry.action === 'publish');
     const cancelled = session.state === 'cancelled';
+    let cancelledConflict = false;
     const state = h('p', { className: 'badge' }, states[session.state]);
     const progress = h('p', { role: 'status' });
     const meter = h('progress', { max: Math.max(1, session.roster.length), 'aria-label': 'Roster marked' });
@@ -390,7 +391,7 @@ export async function render({ root, api, h, notify, signal }) {
     const tbody = h('tbody');
     const history = h('section', { className: 'panel teacher-history' });
     const attached = h('div', { className: 'teacher-attached-photo' });
-    const reason = h('textarea', { rows: 2 });
+    const reason = h('textarea', { rows: 2, maxlength: 1000 });
     const reasonField = h('label', {}, 'Correction reason', reason);
     const scanPanel = h('details', { className: 'teacher-scan' });
     const back = button('Back to sessions', () => {
@@ -424,6 +425,7 @@ export async function render({ root, api, h, notify, signal }) {
     });
 
     function dirty() {
+      if (cancelled || cancelledConflict) return false;
       return photo !== session.photo || JSON.stringify(photoCorners) !== JSON.stringify(session.photoCorners) ||
         Boolean(reason.value.trim()) || marks.size !== session.marks.length ||
         session.marks.some(mark => marks.get(mark.studentId) !== mark.status) ||
@@ -469,7 +471,7 @@ export async function render({ root, api, h, notify, signal }) {
       filterRoster();
       if (dirty() || saving) window.addEventListener('beforeunload', beforeUnload, { signal });
       else window.removeEventListener('beforeunload', beforeUnload);
-      if (!saving) saveStatus.textContent = dirty() ? 'Unsaved changes' :
+      if (!saving) saveStatus.textContent = cancelled || cancelledConflict ? '' : dirty() ? 'Unsaved changes' :
         session.state === 'in_review' ? 'Draft saved' : session.state === 'published' ? 'Attendance published' : '';
       draft.disabled = saving || stale;
       publish.disabled = saving || stale || remaining > 0 || !session.roster.length || flags.size > 0 ||
@@ -512,7 +514,7 @@ export async function render({ root, api, h, notify, signal }) {
         const summary = new Map(entry.marks.map(({ studentId, status }) => [studentId, status]));
         history.append(h('details', {},
           h('summary', {}, `${title} · ${when.toLocaleString()}`),
-          h('p', {}, `Version ${entry.version} · Account ${entry.actorId}`),
+          h('p', {}, `Version ${entry.version} · ${entry.actorUsername || 'Account ' + entry.actorId}`),
           entry.reason ? h('p', {}, entry.reason) : null,
           h('ul', {}, ...session.roster.map(student => h('li', {},
             `${student.rollNumber} · ${student.name} · ${markLabels[summary.get(student.id) ?? '']}`,
@@ -533,6 +535,10 @@ export async function render({ root, api, h, notify, signal }) {
       try {
         const latest = await api(`/api/sessions/${session.id}`);
         if (latest.state === 'cancelled') {
+          cancelledConflict = true;
+          scanPanel.inert = true;
+          state.textContent = states.cancelled;
+          state.dataset.state = 'cancelled';
           conflict.replaceChildren(h('p', {}, 'This class was cancelled. Your edits are still available for reference.'));
           return;
         }
@@ -584,7 +590,8 @@ export async function render({ root, api, h, notify, signal }) {
       } catch (error) {
         report(error, 'The saved register could not be opened.');
       } finally {
-        saving = fieldset.disabled = back.disabled = false;
+        saving = back.disabled = false;
+        fieldset.disabled = cancelled || cancelledConflict;
         updateProgress();
       }
     }
@@ -661,11 +668,11 @@ export async function render({ root, api, h, notify, signal }) {
           status.textContent = 'Loading photo…';
           try {
             const loaded = await readPhoto(chosen);
-            if (request !== selection) return;
+            if (cancelledConflict || request !== selection) return;
             status.textContent = '';
             chooseCorners(loaded, request);
           } catch (error) {
-            if (request !== selection) return;
+            if (cancelledConflict || request !== selection) return;
             status.textContent = 'The photo could not be opened. Choose a valid JPEG or PNG up to 5 MB.';
             file.value = '';
           }
@@ -753,7 +760,7 @@ export async function render({ root, api, h, notify, signal }) {
           try {
             const result = scanRegister(image, corners, session.roster, { preview: true });
             const rectified = await loadImage(result.previewDataUrl);
-            if (request !== selection) return;
+            if (cancelledConflict || request !== selection) return;
             if (saving) {
               feedback.textContent = 'Read the marks again after saving.';
               return;
@@ -827,7 +834,7 @@ export async function render({ root, api, h, notify, signal }) {
           prompt.textContent = complete ? 'Four corners selected.' : `Select the ${cornerLabels[corners.length]} page corner.`;
           undo.disabled = scanning || !corners.length;
           x.disabled = y.disabled = add.disabled = scanning || complete;
-          scan.disabled = scanning || !complete;
+          scan.disabled = cancelledConflict || scanning || !complete;
         }
 
         redraw();
@@ -876,9 +883,10 @@ export async function render({ root, api, h, notify, signal }) {
       void (async () => {
         try {
           const image = await loadImage(savedPhoto);
+          if (cancelledConflict || saving || photo !== savedPhoto || photoCorners !== savedCorners) return;
           const results = scanRegister(image, savedCorners, session.roster, { preview: true });
           const rectified = await loadImage(results.previewDataUrl);
-          if (photo !== savedPhoto || photoCorners !== savedCorners) return;
+          if (cancelledConflict || saving || photo !== savedPhoto || photoCorners !== savedCorners) return;
           for (const row of results) {
             scans.set(row.studentId, cropMarks(h, rectified, row.boxes));
             updateRow(row.studentId);

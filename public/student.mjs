@@ -5,6 +5,7 @@ import { studentInboxPanel, studentRecordSearch, studentSemesterTools, weeklyRec
 
 const dayMs = 86_400_000;
 const classDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' });
+const publicationDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
 const fullDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeZone: 'UTC' });
 const calendarMonthName = new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric', timeZone: 'UTC' });
 
@@ -23,7 +24,7 @@ function subjectDetails({ h, subject, timeline, semester, required, holidays, re
   for (const day of timeline.orderedDays) {
     const records = timeline.dates.get(day).filter(item => subjectKey(item.subject) === subject.key);
     if (!records.length) continue;
-    records.sort((first, second) => first.period - second.period);
+    records.sort((first, second) => String(first.period).localeCompare(String(second.period), undefined, { numeric: true }));
     for (const record of records) counts[record.status]++;
     days.set(day, records);
   }
@@ -147,7 +148,7 @@ function subjectDetails({ h, subject, timeline, semester, required, holidays, re
           showMonth(latestMissedDay)?.focus();
         } }, 'Latest missed class'))),
     subject.publishedAt !== null && h('p', { className: 'student-detail-published muted' },
-      `Last published ${classDate.format(subject.publishedAt)}`));
+      `Last published ${publicationDate.format(subject.publishedAt)}`));
 }
 
 function renderSemester({ h, api, data, tools, semester, today, current, requests, readOnly, submitting, saveCorrection, notify,
@@ -158,7 +159,8 @@ function renderSemester({ h, api, data, tools, semester, today, current, request
   };
   const history = data.history.filter(inSemester);
   const missed = history.filter(item => item.status === 'absent')
-    .sort((first, second) => dayNumber(second.date) - dayNumber(first.date) || first.period - second.period);
+    .sort((first, second) => dayNumber(second.date) - dayNumber(first.date) ||
+      String(first.period).localeCompare(String(second.period), undefined, { numeric: true }));
   const pending = history.filter(item => item.status === 'pending');
   const excused = history.filter(item => item.status === 'excused');
   const required = Number(data.cutoff);
@@ -337,15 +339,15 @@ export async function render({ root, api, h, user, notify = () => {}, signal }) 
   try {
     const [data, requests, tools] = await Promise.all([api('/api/student'), api('/api/corrections'), api('/api/student/tools')]);
     if (signal?.aborted) return;
-    const today = localToday();
-    const current = semesterFor(today);
+    let today = localToday();
+    let current = semesterFor(today);
     let realTerms = attendanceSemesters([...data.history, ...tools.revisions], current);
     const submitting = new Set();
     let sample;
     let sampleTools;
     let sampleTerms;
     let showingSample = false;
-    let realStart = current.start;
+    let realStart;
     let sampleStart;
     let view;
     let openClass;
@@ -367,11 +369,11 @@ export async function render({ root, api, h, user, notify = () => {}, signal }) 
     } });
     updateInbox();
 
-    function updateInbox() {
-      const snapshot = JSON.stringify([tools.revisions, tools.excuses, tools.readThrough, requests, data.cutoff]);
+    function updateInbox(inboxToday = localToday()) {
+      const snapshot = JSON.stringify([tools.revisions, tools.excuses, tools.readThrough, requests, data.cutoff, inboxToday]);
       if (snapshot === inboxSnapshot) return;
       inboxSnapshot = snapshot;
-      inbox.update(tools, requests, data.cutoff, localToday());
+      inbox.update(tools, requests, data.cutoff, inboxToday);
     }
 
     async function syncInbox() {
@@ -379,6 +381,7 @@ export async function render({ root, api, h, user, notify = () => {}, signal }) 
       syncing = true;
       const before = correctionVersion;
       try {
+        if (today !== localToday()) refresh();
         const [latest, corrections] = await Promise.all([api('/api/student/tools'), api('/api/corrections')]);
         if (signal?.aborted) return;
         if (!submitting.size && before === correctionVersion) requests.splice(0, requests.length, ...corrections);
@@ -412,13 +415,6 @@ export async function render({ root, api, h, user, notify = () => {}, signal }) 
     } });
     const demo = data.canViewDemo && h('button', { type: 'button', onclick: () => {
       showingSample = !showingSample;
-      if (showingSample && !sample) {
-        sample = sampleAttendance(today, data.cutoff);
-        sampleTools = { goals: [], excuses: [], contacts: [], revisions: sample.history
-          .filter(item => item.publishedAt).map(item => ({ ...item, action: 'publish' })) };
-        sampleTerms = attendanceSemesters(sample.history, current);
-        sampleStart = today - current.start < 14 ? sampleTerms[1].start : current.start;
-      }
       notify();
       refresh(true);
       if (!showingSample) syncInbox();
@@ -429,6 +425,22 @@ export async function render({ root, api, h, user, notify = () => {}, signal }) 
 
     function refresh(updateOptions = false) {
       if (signal?.aborted) return;
+      const nextToday = localToday();
+      if (nextToday !== today) updateInbox(nextToday);
+      today = nextToday;
+      if (today < current.start || today > current.end) {
+        current = semesterFor(today);
+        realTerms = attendanceSemesters([...data.history, ...tools.revisions], current);
+        sample = undefined;
+        updateOptions = true;
+      }
+      if (showingSample && !sample) {
+        sample = sampleAttendance(today, data.cutoff);
+        sampleTools = { goals: [], excuses: [], contacts: [], revisions: sample.history
+          .filter(item => item.publishedAt).map(item => ({ ...item, action: 'publish' })) };
+        sampleTerms = attendanceSemesters(sample.history, current);
+        sampleStart = today - current.start < 14 ? sampleTerms[1].start : current.start;
+      }
       const terms = showingSample ? sampleTerms : realTerms;
       const start = showingSample ? sampleStart : realStart;
       const term = terms.find(item => item.start === start) ?? current;

@@ -1,5 +1,7 @@
-import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, scrypt, scryptSync, timingSafeEqual } from 'node:crypto';
+import { promisify } from 'node:util';
 
+const scryptAsync = promisify(scrypt);
 const roles = new Set(['admin', 'teacher', 'student']);
 const passwordBytes = 1024;
 const hashBytes = 32;
@@ -15,7 +17,7 @@ function requestError(status, message) {
 
 function validUsername(username) {
   return typeof username === 'string' && username.length <= 128
-    && username.trim().length > 0 && !username.includes('\0');
+    && username === username.trim() && username.length > 0 && !username.includes('\0');
 }
 
 function validPassword(password) {
@@ -25,6 +27,10 @@ function validPassword(password) {
 
 function passwordHash(password, salt) {
   return scryptSync(password, salt, hashBytes, scryptOptions);
+}
+
+function passwordHashAsync(password, salt) {
+  return scryptAsync(password, salt, hashBytes, scryptOptions);
 }
 
 function tokenHash(token) {
@@ -67,6 +73,16 @@ export function createAuth(db) {
     ) STRICT;
     CREATE INDEX IF NOT EXISTS sessions_expires_at ON sessions(expires_at);
   `);
+  // Clear accidental student links on non-student accounts before enforcing uniqueness.
+  db.exec("UPDATE accounts SET student_id = NULL WHERE role <> 'student' AND student_id IS NOT NULL");
+  // Legacy databases may already hold duplicate student links; skip the index there
+  // (checkAccount still prevents new duplicates) instead of failing to open.
+  const hasDuplicateStudents = db.prepare(`
+    SELECT 1 FROM accounts WHERE student_id IS NOT NULL GROUP BY student_id HAVING COUNT(*) > 1 LIMIT 1
+  `).get();
+  if (!hasDuplicateStudents) {
+    db.exec('CREATE UNIQUE INDEX IF NOT EXISTS accounts_student_id ON accounts(student_id) WHERE student_id IS NOT NULL');
+  }
 
   const publicColumns = 'id, username, role, student_id AS studentId';
   const findAccount = db.prepare(`SELECT ${publicColumns} FROM accounts WHERE username = ?`);
@@ -79,6 +95,7 @@ export function createAuth(db) {
     ON CONFLICT(username) DO NOTHING
     RETURNING ${publicColumns}
   `);
+  const findStudentAccount = db.prepare('SELECT id FROM accounts WHERE student_id = ?');
   const accountsByRole = db.prepare(`
     SELECT ${publicColumns} FROM accounts WHERE role = ? ORDER BY username
   `);
@@ -97,37 +114,74 @@ export function createAuth(db) {
   const dummySalt = randomBytes(16);
   const dummyHash = Buffer.alloc(hashBytes);
 
-  function addAccount(details, allowExisting) {
+  // Validates the request and returns either { existing } or { username, password, role, studentId }.
+  function checkAccount(details, allowExisting) {
     const { username, password, role, studentId = null } = details ?? {};
     if (!validUsername(username)) throw requestError(400, 'Invalid account details');
     const existing = findAccount.get(username);
     if (existing) {
-      if (allowExisting) return { ...existing };
+      if (allowExisting) return { existing: { ...existing } };
       throw requestError(409, 'Username already exists');
     }
     if (!validPassword(password) || !roles.has(role)
-      || (studentId !== null && !Number.isSafeInteger(studentId))) {
+      || (studentId !== null && (!Number.isSafeInteger(studentId) || role !== 'student'))) {
       throw requestError(400, 'Invalid account details');
     }
+    if (studentId !== null && findStudentAccount.get(studentId)) {
+      throw requestError(409, 'An account already exists for this student.');
+    }
+    return { username, password, role, studentId };
+  }
 
-    const salt = randomBytes(16);
-    const hash = passwordHash(password, salt);
-    const account = insertAccount.get(username, role, studentId, salt.toString('hex'), hash.toString('hex'));
-    if (account) return { ...account };
-    if (allowExisting) return { ...findAccount.get(username) };
-    throw requestError(409, 'Username already exists');
+  function storeAccount({ username, role, studentId }, salt, hash, allowExisting) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      if (studentId !== null && findStudentAccount.get(studentId)) {
+        throw requestError(409, 'An account already exists for this student.');
+      }
+      let account;
+      try {
+        account = insertAccount.get(username, role, studentId, salt.toString('hex'), hash.toString('hex'));
+      } catch (error) {
+        if (studentId !== null && /UNIQUE constraint failed: accounts\.student_id/.test(error.message)) {
+          throw requestError(409, 'An account already exists for this student.');
+        }
+        throw error;
+      }
+      if (account) {
+        db.exec('COMMIT');
+        return { ...account };
+      }
+      if (allowExisting) {
+        const existing = { ...findAccount.get(username) };
+        db.exec('COMMIT');
+        return existing;
+      }
+      throw requestError(409, 'Username already exists');
+    } catch (error) {
+      if (db.isTransaction) db.exec('ROLLBACK');
+      throw error;
+    }
   }
 
   return {
+    // Synchronous on purpose: only used while createApp() seeds demo data at startup.
     ensureAccount(details) {
-      return addAccount(details, true);
+      const checked = checkAccount(details, true);
+      if (checked.existing) return checked.existing;
+      const salt = randomBytes(16);
+      return storeAccount(checked, salt, passwordHash(checked.password, salt), true);
     },
 
-    createAccount(details) {
-      return addAccount(details, false);
+    async createAccount(details, { beforeCommit } = {}) {
+      const checked = checkAccount(details, false);
+      const salt = randomBytes(16);
+      const hash = await passwordHashAsync(checked.password, salt);
+      beforeCommit?.();
+      return storeAccount(checked, salt, hash, false);
     },
 
-    login(req, res, credentials, requiredRole) {
+    async login(req, res, credentials, requiredRole) {
       const { username, password } = credentials ?? {};
       const now = Date.now();
       // Use the socket peer so changing usernames or request headers cannot reset the limit.
@@ -135,8 +189,15 @@ export function createAuth(db) {
       for (const [address, attempt] of failures) {
         if (attempt.until <= now) failures.delete(address);
       }
-      const attempt = failures.get(peer) ?? { count: 0, until: now + loginWindowMs };
+      let attempt = failures.get(peer);
+      if (!attempt) {
+        attempt = { count: 0, until: now + loginWindowMs };
+        failures.set(peer, attempt);
+      }
       if (attempt.count >= failureLimit) throw requestError(429, 'Too many login attempts');
+      // Reserve the attempt synchronously on the shared entry so concurrent logins
+      // all count; the reservation is released below if the login succeeds.
+      attempt.count += 1;
 
       const passwordIsValid = validPassword(password);
       const account = validUsername(username) && passwordIsValid
@@ -144,15 +205,20 @@ export function createAuth(db) {
         : undefined;
       const salt = account ? Buffer.from(account.password_salt, 'hex') : dummySalt;
       const expected = account ? Buffer.from(account.password_hash, 'hex') : dummyHash;
-      const actual = passwordHash(passwordIsValid ? password : '', salt);
-      if (!timingSafeEqual(actual, expected) || !account) {
-        attempt.count += 1;
-        failures.set(peer, attempt);
-        return null;
+      let actual;
+      try {
+        actual = await passwordHashAsync(passwordIsValid ? password : '', salt);
+      } catch (error) {
+        attempt.count -= 1; // hashing itself failed; not a credential failure
+        if (attempt.count === 0 && failures.get(peer) === attempt) failures.delete(peer);
+        throw error;
       }
+      if (!timingSafeEqual(actual, expected) || !account) return null;
       if (requiredRole && account.role !== requiredRole) {
         throw requestError(403, 'Use a teacher account, or sign in from the main page.');
       }
+      attempt.count -= 1; // release the reservation: successful logins are not failures
+      if (attempt.count === 0 && failures.get(peer) === attempt) failures.delete(peer);
 
       const token = randomBytes(32).toString('base64url');
       const previous = sessionHash(req);

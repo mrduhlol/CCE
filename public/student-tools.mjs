@@ -257,6 +257,7 @@ function goalEditor({ h, api, notify, tools, timeline, subjects, readOnly }) {
   async function save(target) {
     if (saving || readOnly) return;
     saving = true;
+    picker.disabled = true;
     submit.disabled = true;
     remove.disabled = true;
     try {
@@ -274,6 +275,7 @@ function goalEditor({ h, api, notify, tools, timeline, subjects, readOnly }) {
       notify(error.message, 'error');
     } finally {
       saving = false;
+      picker.disabled = false;
       submit.disabled = false;
       show();
     }
@@ -323,13 +325,14 @@ export function studentRecordSearch({ h, history, revisions, excuses, semester, 
     if (status) entries.set(revision.sessionId, { ...revision, status });
   }
   const records = [...entries.values()].sort(recordOrder);
-  const allValues = key => [...new Set(records.map(record => String(record[key])))].sort((first, second) =>
-    first.localeCompare(second, undefined, { numeric: true }));
-  const select = (label, values) => h('select', { onchange: reset },
-    h('option', { value: '' }, label), values.map(value => h('option', { value }, attendanceLabel[value] ?? value)));
-  const subject = select('All subjects', allValues('subject'));
+  const naturalOrder = (first, second) => first.localeCompare(second, undefined, { numeric: true });
+  const allValues = key => [...new Set(records.map(record => String(record[key])))].sort(naturalOrder);
+  const subjects = new Map(records.map(record => [subjectKey(record.subject), record.subject]));
+  const select = (label, values, caption = value => value) => h('select', { onchange: reset },
+    h('option', { value: '' }, label), values.map(value => h('option', { value }, caption(value))));
+  const subject = select('All subjects', [...subjects.values()].sort(naturalOrder));
   const period = select('All periods', allValues('period'));
-  const status = select('All statuses', allValues('status'));
+  const status = select('All statuses', allValues('status'), value => attendanceLabel[value] ?? value);
   const from = h('input', { type: 'date', onchange: reset });
   const to = h('input', { type: 'date', onchange: reset });
   const list = h('ul', { className: 'student-tool-list' });
@@ -350,7 +353,8 @@ export function studentRecordSearch({ h, history, revisions, excuses, semester, 
   }
 
   function draw() {
-    const matching = records.filter(record => (!subject.value || record.subject === subject.value) &&
+    const selectedSubject = subjectKey(subject.value);
+    const matching = records.filter(record => (!selectedSubject || subjectKey(record.subject) === selectedSubject) &&
       (!period.value || String(record.period) === period.value) && (!status.value || record.status === status.value) &&
       (!from.value || record.date >= from.value) && (!to.value || record.date <= to.value));
     summary.textContent = matching.length ? `${matching.length} matching ${matching.length === 1 ? 'class' : 'classes'}` : 'No classes match these filters.';
@@ -375,7 +379,7 @@ export function studentRecordSearch({ h, history, revisions, excuses, semester, 
     const record = entries.get(sessionId);
     if (!record) return false;
     selected = sessionId;
-    subject.value = record.subject;
+    subject.value = subjects.get(subjectKey(record.subject));
     period.value = String(record.period);
     from.value = record.date;
     to.value = record.date;

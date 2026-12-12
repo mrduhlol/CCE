@@ -72,7 +72,11 @@ function validPhoto(photo) {
   if (typeof photo !== 'string' || photo.length > 7_000_000 || !/^data:image\/(?:jpeg|png);base64,[A-Za-z0-9+/]+={0,2}$/.test(photo)) {
     fail(400, 'Upload a JPEG or PNG up to 5 MB.');
   }
-  const bytes = Buffer.from(photo.slice(photo.indexOf(',') + 1), 'base64');
+  const encoded = photo.slice(photo.indexOf(',') + 1);
+  const bytes = Buffer.from(encoded, 'base64');
+  if (encoded.length % 4 !== 0 || bytes.toString('base64') !== encoded) {
+    fail(400, 'The photo is invalid or exceeds 5 MB.');
+  }
   const jpeg = photo.startsWith('data:image/jpeg') && bytes.subarray(0, 3).equals(Buffer.from([255, 216, 255]));
   const png = photo.startsWith('data:image/png') && bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
   if (!(jpeg || png) || bytes.length > 5 * 1024 * 1024) fail(400, 'The photo is invalid or exceeds 5 MB.');
@@ -118,8 +122,8 @@ export function createApp({ database = ':memory:', seedDemo = true, demoPassword
   const db = new DatabaseSync(database);
   db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;');
   db.exec('CREATE TABLE IF NOT EXISTS local_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
-  const attendance = createAttendance(db);
   const auth = createAuth(db);
+  const attendance = createAttendance(db);
   const passwords = demoPasswords ?? newPasswords();
   const credentials = seedDemo && prepareDemo(db, auth, attendance, passwords) ? passwords : null;
   const demoStudent = seedDemo && db.prepare(`
@@ -229,7 +233,7 @@ export function createApp({ database = ':memory:', seedDemo = true, demoPassword
         requireRole(user, ...allowedRoles);
         const id = Number(session[1]);
         if (method === 'GET') return json(res, attendance.detail(user, id));
-        const body = await readJson(req);
+        const body = await readJson(req, method === 'DELETE' ? 16 * 1024 : undefined);
         user = auth.current(req);
         requireRole(user, ...allowedRoles);
         if (method === 'DELETE') {
@@ -264,7 +268,12 @@ export function createApp({ database = ':memory:', seedDemo = true, demoPassword
                 fail(400, 'Choose a student from the roster.');
               }
               if (body.role !== 'student' && body.role !== 'teacher') fail(400, 'Choose teacher or student.');
-              return json(res, auth.createAccount(body), 201);
+              return json(res, await auth.createAccount({
+                username: body.username,
+                password: body.password,
+                role: body.role,
+                studentId: body.role === 'student' ? body.studentId : null,
+              }, { beforeCommit: () => requireRole(auth.current(req), 'admin') }), 201);
             }
             default:
               if (roster) {
