@@ -63,6 +63,7 @@ export function createAuth(db) {
       username TEXT NOT NULL UNIQUE,
       role TEXT NOT NULL CHECK (role IN ('admin', 'teacher', 'student')),
       student_id INTEGER,
+      avatar TEXT,
       password_salt TEXT NOT NULL,
       password_hash TEXT NOT NULL
     ) STRICT;
@@ -74,6 +75,9 @@ export function createAuth(db) {
     CREATE INDEX IF NOT EXISTS sessions_expires_at ON sessions(expires_at);
   `);
   // Clear accidental student links on non-student accounts before enforcing uniqueness.
+  if (!db.prepare('PRAGMA table_info(accounts)').all().some(column => column.name === 'avatar')) {
+    db.exec('ALTER TABLE accounts ADD COLUMN avatar TEXT');
+  }
   db.exec("UPDATE accounts SET student_id = NULL WHERE role <> 'student' AND student_id IS NOT NULL");
   // Legacy databases may already hold duplicate student links; skip the index there
   // (checkAccount still prevents new duplicates) instead of failing to open.
@@ -84,17 +88,18 @@ export function createAuth(db) {
     db.exec('CREATE UNIQUE INDEX IF NOT EXISTS accounts_student_id ON accounts(student_id) WHERE student_id IS NOT NULL');
   }
 
-  const publicColumns = 'id, username, role, student_id AS studentId';
+  const publicColumns = 'id, username, role, student_id AS studentId, avatar';
   const findAccount = db.prepare(`SELECT ${publicColumns} FROM accounts WHERE username = ?`);
   const findCredentials = db.prepare(`
     SELECT ${publicColumns}, password_salt, password_hash FROM accounts WHERE username = ?
   `);
   const insertAccount = db.prepare(`
-    INSERT INTO accounts (username, role, student_id, password_salt, password_hash)
-    VALUES (?, ?, ?, ?, ?)
+    INSERT INTO accounts (username, role, student_id, avatar, password_salt, password_hash)
+    VALUES (?, ?, ?, ?, ?, ?)
     ON CONFLICT(username) DO NOTHING
     RETURNING ${publicColumns}
   `);
+  const updateAvatar = db.prepare(`UPDATE accounts SET avatar = ? WHERE id = ? RETURNING ${publicColumns}`);
   const findStudentAccount = db.prepare('SELECT id FROM accounts WHERE student_id = ?');
   const accountsByRole = db.prepare(`
     SELECT ${publicColumns} FROM accounts WHERE role = ? ORDER BY username
@@ -103,7 +108,7 @@ export function createAuth(db) {
     INSERT INTO sessions (token_hash, account_id, expires_at) VALUES (?, ?, ?)
   `);
   const findSession = db.prepare(`
-    SELECT a.id, a.username, a.role, a.student_id AS studentId
+    SELECT a.id, a.username, a.role, a.student_id AS studentId, a.avatar
     FROM sessions AS s JOIN accounts AS a ON a.id = s.account_id
     WHERE s.token_hash = ? AND s.expires_at > ?
   `);
@@ -116,24 +121,28 @@ export function createAuth(db) {
 
   // Validates the request and returns either { existing } or { username, password, role, studentId }.
   function checkAccount(details, allowExisting) {
-    const { username, password, role, studentId = null } = details ?? {};
+    const { username, password, role, studentId = null, avatar = null } = details ?? {};
     if (!validUsername(username)) throw requestError(400, 'Invalid account details');
     const existing = findAccount.get(username);
     if (existing) {
-      if (allowExisting) return { existing: { ...existing } };
+      if (allowExisting) {
+        if (avatar && !existing.avatar) return { existing: { ...updateAvatar.get(avatar, existing.id) } };
+        return { existing: { ...existing } };
+      }
       throw requestError(409, 'Username already exists');
     }
     if (!validPassword(password) || !roles.has(role)
-      || (studentId !== null && (!Number.isSafeInteger(studentId) || role !== 'student'))) {
+      || (studentId !== null && (!Number.isSafeInteger(studentId) || role !== 'student'))
+      || (avatar !== null && typeof avatar !== 'string')) {
       throw requestError(400, 'Invalid account details');
     }
     if (studentId !== null && findStudentAccount.get(studentId)) {
       throw requestError(409, 'An account already exists for this student.');
     }
-    return { username, password, role, studentId };
+    return { username, password, role, studentId, avatar };
   }
 
-  function storeAccount({ username, role, studentId }, salt, hash, allowExisting) {
+  function storeAccount({ username, role, studentId, avatar = null }, salt, hash, allowExisting) {
     db.exec('BEGIN IMMEDIATE');
     try {
       if (studentId !== null && findStudentAccount.get(studentId)) {
@@ -141,7 +150,7 @@ export function createAuth(db) {
       }
       let account;
       try {
-        account = insertAccount.get(username, role, studentId, salt.toString('hex'), hash.toString('hex'));
+        account = insertAccount.get(username, role, studentId, avatar, salt.toString('hex'), hash.toString('hex'));
       } catch (error) {
         if (studentId !== null && /UNIQUE constraint failed: accounts\.student_id/.test(error.message)) {
           throw requestError(409, 'An account already exists for this student.');
@@ -227,8 +236,8 @@ export function createAuth(db) {
       insertSession.run(tokenHash(token), account.id, issuedAt + sessionSeconds * 1000);
       if (previous) deleteSession.run(previous);
       setSessionCookie(res, token, sessionSeconds);
-      const { id, role, studentId } = account;
-      return { id, username: account.username, role, studentId };
+      const { id, role, studentId, avatar } = account;
+      return { id, username: account.username, role, studentId, avatar };
     },
 
     logout(req, res) {

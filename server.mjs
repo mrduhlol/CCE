@@ -12,6 +12,7 @@ const assets = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/teacher', ['index.html', 'text/html; charset=utf-8']],
   ['/app.mjs', ['app.mjs', 'text/javascript; charset=utf-8']],
+  ['/mailbox.mjs', ['mailbox.mjs', 'text/javascript; charset=utf-8']],
   ['/scan.mjs', ['scan.mjs', 'text/javascript; charset=utf-8']],
   ['/admin.mjs', ['admin.mjs', 'text/javascript; charset=utf-8']],
   ['/teacher.mjs', ['teacher.mjs', 'text/javascript; charset=utf-8']],
@@ -121,7 +122,29 @@ function localDemoPasswords(file) {
   return JSON.parse(readFileSync(file, 'utf8'));
 }
 
-export function createApp({ database = ':memory:', seedDemo = true, demoPasswords, holidays = [], subjectContacts = {} } = {}) {
+export const STAFF_TEACHERS = [
+  { name: 'Priya Sharma', username: 'priya.sharma', password: 'priya12', avatar: '/avatars/priya.sharma.jpg' },
+  { name: 'Ananya Nair', username: 'ananya.nair', password: 'ananya12', avatar: '/avatars/ananya.nair.jpg' },
+  { name: 'Kavya Iyer', username: 'kavya.iyer', password: 'kavya12', avatar: '/avatars/kavya.iyer.jpg' },
+  { name: 'Meera Patel', username: 'meera.patel', password: 'meera12', avatar: '/avatars/meera.patel.jpg' },
+  { name: 'Rohan Verma', username: 'rohan.verma', password: 'rohan12', avatar: '/avatars/rohan.verma.jpg' },
+  { name: 'Divya Menon', username: 'divya.menon', password: 'divya12', avatar: '/avatars/divya.menon.jpg' },
+  { name: 'Sneha Kulkarni', username: 'sneha.kulkarni', password: 'sneha12', avatar: '/avatars/sneha.kulkarni.jpg' },
+  { name: 'Lakshmi Rao', username: 'lakshmi.rao', password: 'lakshmi12', avatar: '/avatars/lakshmi.rao.jpg' },
+  { name: 'Arjun Desai', username: 'arjun.desai', password: 'arjun12', avatar: '/avatars/arjun.desai.jpg' },
+  { name: 'Pooja Joshi', username: 'pooja.joshi', password: 'pooja12', avatar: '/avatars/pooja.joshi.jpg' },
+  { name: 'Vikram Singh', username: 'vikram.singh', password: 'vikram12', avatar: '/avatars/vikram.singh.jpg' },
+  { name: 'Neha Gupta', username: 'neha.gupta', password: 'neha12', avatar: '/avatars/neha.gupta.jpg' },
+  { name: 'Karthik Reddy', username: 'karthik.reddy', password: 'karthik12', avatar: '/avatars/karthik.reddy.jpg' },
+  { name: 'Aditi Bhat', username: 'aditi.bhat', password: 'aditi12', avatar: '/avatars/aditi.bhat.jpg' },
+  { name: 'Shreya Pillai', username: 'shreya.pillai', password: 'shreya12', avatar: '/avatars/shreya.pillai.jpg' },
+  { name: 'Nandini Shetty', username: 'nandini.shetty', password: 'nandini12', avatar: '/avatars/nandini.shetty.jpg' },
+  { name: 'Siddharth Kapoor', username: 'siddharth.kapoor', password: 'siddharth12', avatar: '/avatars/siddharth.kapoor.jpg' },
+  { name: 'Nikhil Hegde', username: 'nikhil.hegde', password: 'nikhil12', avatar: '/avatars/nikhil.hegde.jpg' },
+  { name: 'Deepika Kamath', username: 'deepika.kamath', password: 'deepika12', avatar: '/avatars/deepika.kamath.jpg' },
+];
+
+export function createApp({ database = ':memory:', seedDemo = true, seedStaffTeachers = false, demoPasswords, holidays = [], subjectContacts = {} } = {}) {
   if (database !== ':memory:') mkdirSync(dirname(database), { recursive: true });
   const db = new DatabaseSync(database);
   db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;');
@@ -130,6 +153,11 @@ export function createApp({ database = ':memory:', seedDemo = true, demoPassword
   const attendance = createAttendance(db);
   const passwords = demoPasswords ?? newPasswords();
   const credentials = seedDemo && prepareDemo(db, auth, attendance, passwords) ? passwords : null;
+  if (seedStaffTeachers) {
+    for (const staff of STAFF_TEACHERS) {
+      auth.ensureAccount({ username: staff.username, password: staff.password, role: 'teacher', avatar: staff.avatar });
+    }
+  }
   const demoStudent = seedDemo && db.prepare(`
     SELECT a.id FROM accounts a
     JOIN attendance_students st ON st.id = a.student_id
@@ -168,6 +196,18 @@ export function createApp({ database = ':memory:', seedDemo = true, demoPassword
           data = data.toString('utf8').replace('data-sign-in="general"', 'data-sign-in="teacher"')
             .replace('<title>CCE Attendance</title>', '<title>Teacher Sign In | CCE Attendance</title>');
         }
+        return res.end(data);
+      }
+      const avatarMatch = method === 'GET' && path.match(/^\/avatars\/([a-z0-9._-]+\.jpg)$/);
+      if (avatarMatch) {
+        let data;
+        try {
+          data = readFileSync(new URL(`./public/avatars/${avatarMatch[1]}`, import.meta.url));
+        } catch (error) {
+          if (error.code === 'ENOENT') fail(404, 'Avatar not found.');
+          throw error;
+        }
+        res.writeHead(200, { 'Content-Type': 'image/jpeg' });
         return res.end(data);
       }
       if (!path.startsWith('/api/')) fail(404, 'Page not found.');
@@ -211,6 +251,33 @@ export function createApp({ database = ':memory:', seedDemo = true, demoPassword
       if (method === 'GET' && path === '/api/corrections') {
         requireRole(user, 'student', 'teacher', 'admin');
         return json(res, attendance.correctionRequests(user));
+      }
+      if (method === 'GET' && path === '/api/mail') {
+        requireRole(user, 'admin', 'teacher');
+        const data = attendance.mailMessages(user);
+        return json(res, user.role === 'admin' ? { ...data, teachers: auth.listAccounts('teacher') } : data);
+      }
+      if (method === 'POST' && path === '/api/mail') {
+        requireRole(user, 'admin');
+        const body = await readJson(req, 16 * 1024);
+        user = auth.current(req);
+        requireRole(user, 'admin');
+        const recipientId = body?.recipientId === null || body?.recipientId === undefined || body?.recipientId === '' || body?.recipientId === 'all'
+          ? null : Number(body.recipientId);
+        let recipientName = 'All teachers';
+        if (recipientId !== null) {
+          const teacher = auth.listAccounts('teacher').find(account => account.id === recipientId);
+          if (!teacher) fail(400, 'Choose a teacher account.');
+          recipientName = teacher.username;
+        }
+        return json(res, attendance.sendMail(user, { ...body, recipientId, recipientName }), 201);
+      }
+      if (method === 'PUT' && path === '/api/mail/read') {
+        requireRole(user, 'teacher');
+        const body = await readJson(req, 16 * 1024);
+        user = auth.current(req);
+        requireRole(user, 'teacher');
+        return json(res, attendance.markMailRead(user, body));
       }
       if (method === 'POST' && path === '/api/corrections') {
         requireRole(user, 'student');
@@ -330,6 +397,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const loginFile = resolve(directory, 'demo-logins.json');
   const { server } = createApp({
     database: resolve(directory, 'attendance.sqlite'),
+    seedStaffTeachers: true,
     demoPasswords: localDemoPasswords(loginFile),
     subjectContacts: JSON.parse(process.env.CCE_SUBJECT_CONTACTS ?? '{}') ?? {},
     holidays: (process.env.CCE_HOLIDAYS ?? '').split(',').map(date => date.trim()).filter(date => {

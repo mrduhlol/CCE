@@ -1,3 +1,5 @@
+import { mountMailbox } from './mailbox.mjs';
+
 const landing = document.getElementById('landing');
 const header = document.querySelector('.site-header');
 const workspace = document.getElementById('workspace');
@@ -11,6 +13,9 @@ const loginNotice = document.getElementById('login-notice');
 const password = login.elements.password;
 const passwordToggle = document.getElementById('password-toggle');
 const logout = document.getElementById('logout');
+const mailboxToggle = document.getElementById('mailbox-toggle');
+const mailboxBadge = document.getElementById('mailbox-badge');
+const mailboxPanel = document.getElementById('mailbox-panel');
 const notice = document.getElementById('notice');
 const isTeacherSignIn = document.body.dataset.signIn === 'teacher';
 const isAppPage = location.pathname === '/' || (location.pathname === '/teacher' && isTeacherSignIn);
@@ -122,8 +127,14 @@ async function show(user, { focus = false, destination = null } = {}) {
   header.hidden = !role;
   document.getElementById('account-username').textContent = role ? user.username : '';
   document.getElementById('account-role').textContent = role ? role.name : '';
+  const avatar = document.getElementById('account-avatar');
+  if (avatar) {
+    avatar.src = role && user.avatar ? user.avatar : '';
+    avatar.hidden = !(role && user.avatar);
+  }
   workspace.hidden = !role;
   logout.hidden = !role;
+  mountMailbox({ user: role ? user : null, toggle: mailboxToggle, badge: mailboxBadge, panel: mailboxPanel, h, api, notify, signal: lifetime.signal });
   document.body.dataset.portal = role ? user.role : 'landing';
   portal.replaceChildren();
   navigation.replaceChildren();

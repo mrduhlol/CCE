@@ -292,6 +292,22 @@ export function createAttendance(db) {
     ) STRICT;
     CREATE UNIQUE INDEX IF NOT EXISTS attendance_pending_correction
       ON attendance_correction_requests(session_id, student_id) WHERE state = 'pending';
+    CREATE TABLE IF NOT EXISTS attendance_mail_messages (
+      id INTEGER PRIMARY KEY,
+      sender_id ANY NOT NULL,
+      sender_name TEXT NOT NULL,
+      recipient_key TEXT,
+      recipient_name TEXT NOT NULL,
+      subject TEXT NOT NULL,
+      body TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS attendance_mail_reads (
+      message_id INTEGER NOT NULL REFERENCES attendance_mail_messages(id) ON DELETE CASCADE,
+      teacher_key TEXT NOT NULL,
+      read_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+      PRIMARY KEY (message_id, teacher_key)
+    ) STRICT;
   `);
   if (!db.prepare('PRAGMA table_info(attendance_excuse_ranges)').all().some(column => column.name === 'created_at')) {
     db.exec('ALTER TABLE attendance_excuse_ranges ADD COLUMN created_at TEXT');
@@ -967,6 +983,88 @@ export function createAttendance(db) {
       requireStaff(user);
       const requestIds = [positiveId(id, 'Request ID')];
       return decideCorrectionBatch(user, { ...input, requestIds }).decided[0];
+    },
+
+    mailMessages(user) {
+      requireStaff(user);
+      if (user.role === 'admin') {
+        const messages = db.prepare(`
+          SELECT m.id, m.sender_name AS senderName, m.recipient_key AS recipientKey,
+            m.recipient_name AS recipientName, m.subject, m.body, m.created_at AS createdAt,
+            (SELECT COUNT(*) FROM attendance_mail_reads r WHERE r.message_id = m.id) AS readCount
+          FROM attendance_mail_messages m
+          ORDER BY m.id DESC
+          LIMIT 100
+        `).all().map(row => ({ ...row }));
+        return { messages };
+      }
+      const key = String(user.id);
+      const messages = db.prepare(`
+        SELECT m.id, m.sender_name AS senderName, m.recipient_key AS recipientKey,
+          m.recipient_name AS recipientName, m.subject, m.body, m.created_at AS createdAt,
+          r.read_at AS readAt
+        FROM attendance_mail_messages m
+        LEFT JOIN attendance_mail_reads r ON r.message_id = m.id AND r.teacher_key = ?
+        WHERE m.recipient_key IS NULL OR m.recipient_key = ?
+        ORDER BY m.id DESC
+        LIMIT 100
+      `).all(key, key).map(row => ({ ...row, read: row.readAt !== null }));
+      const unreadCount = db.prepare(`
+        SELECT COUNT(*) AS count
+        FROM attendance_mail_messages m
+        LEFT JOIN attendance_mail_reads r ON r.message_id = m.id AND r.teacher_key = ?
+        WHERE (m.recipient_key IS NULL OR m.recipient_key = ?) AND r.read_at IS NULL
+      `).get(key, key).count;
+      return { messages, unreadCount };
+    },
+
+    sendMail(user, input) {
+      if (user?.role !== 'admin') fail(403, 'Administrator access is required.');
+      const { recipientId = null, recipientName = 'All teachers', subject, body } = input ?? {};
+      const recipientKey = recipientId === null ? null : String(externalId(recipientId));
+      const recipientLabel = requiredText(recipientName, 'Recipient', 150);
+      const subjectText = requiredText(subject, 'Subject', 150);
+      const bodyText = requiredText(body, 'Message', 2000);
+      const senderName = typeof user.username === 'string' && user.username.trim() ? user.username.trim() : 'Administrator';
+      return write(() => ({
+        ...db.prepare(`
+          INSERT INTO attendance_mail_messages (sender_id, sender_name, recipient_key, recipient_name, subject, body)
+          VALUES (?, ?, ?, ?, ?, ?)
+          RETURNING id, sender_name AS senderName, recipient_key AS recipientKey,
+            recipient_name AS recipientName, subject, body, created_at AS createdAt
+        `).get(user.id, senderName, recipientKey, recipientLabel, subjectText, bodyText),
+        readCount: 0,
+      }));
+    },
+
+    markMailRead(user, input) {
+      if (user?.role !== 'teacher' || user.id == null) fail(403, 'Teacher access is required.');
+      const key = String(user.id);
+      const { messageId, all = false } = input ?? {};
+      return write(() => {
+        if (all) {
+          db.prepare(`
+            INSERT OR IGNORE INTO attendance_mail_reads (message_id, teacher_key)
+            SELECT id, ? FROM attendance_mail_messages
+            WHERE recipient_key IS NULL OR recipient_key = ?
+          `).run(key, key);
+        } else {
+          const id = positiveId(messageId, 'Message ID');
+          const message = db.prepare(`
+            SELECT id FROM attendance_mail_messages
+            WHERE id = ? AND (recipient_key IS NULL OR recipient_key = ?)
+          `).get(id, key);
+          if (!message) fail(404, 'Message not found.');
+          db.prepare('INSERT OR IGNORE INTO attendance_mail_reads (message_id, teacher_key) VALUES (?, ?)').run(id, key);
+        }
+        const unreadCount = db.prepare(`
+          SELECT COUNT(*) AS count
+          FROM attendance_mail_messages m
+          LEFT JOIN attendance_mail_reads r ON r.message_id = m.id AND r.teacher_key = ?
+          WHERE (m.recipient_key IS NULL OR m.recipient_key = ?) AND r.read_at IS NULL
+        `).get(key, key).count;
+        return { unreadCount };
+      });
     },
 
     studentTools(studentId) {

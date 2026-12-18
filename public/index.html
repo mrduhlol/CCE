@@ -18,11 +18,24 @@
         <span class="site-name">CCE Attendance</span>
       </a>
       <div class="account-details">
-        <strong id="account-username"></strong>
-        <small id="account-role"></small>
+        <img id="account-avatar" class="account-avatar" alt="" width="36" height="36" hidden>
+        <div class="account-text">
+          <strong id="account-username"></strong>
+          <small id="account-role"></small>
+        </div>
       </div>
-      <button id="logout" type="button" hidden>Sign out</button>
+      <div class="header-actions">
+        <button id="mailbox-toggle" class="mailbox-toggle" type="button" aria-label="Mailbox" aria-expanded="false" aria-controls="mailbox-panel" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" width="20" height="20" aria-hidden="true">
+            <rect x="3" y="5" width="18" height="14" rx="2" />
+            <path d="m3 7 9 6 9-6" />
+          </svg>
+          <span id="mailbox-badge" class="mailbox-badge" hidden></span>
+        </button>
+        <button id="logout" type="button" hidden>Sign out</button>
+      </div>
     </div>
+    <section id="mailbox-panel" class="mailbox-panel" aria-label="Mailbox" hidden></section>
   </header>
   <main class="site-main">
     <p id="notice" class="notice" role="status" aria-live="polite" hidden></p>
