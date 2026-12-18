@@ -413,3 +413,20 @@ test('request fields, decision reasons and service errors render as text with no
   assert.equal(inbox.container.querySelectorAll('img, script').length, 0);
   assert.deepEqual(inbox.container.findAll(node => [...node.attributes.keys()].some(name => /^on/i.test(name))), []);
 });
+
+test('recent marks render excused as E and empty batch confirmation keeps requests pending', async () => {
+  const inbox = mount([
+    request(1, { recentMarks: ['present', 'absent', 'excused'] }),
+    request(2),
+  ], { api: () => ({ sessionId: 10, decided: [] }) });
+  assert.match(inbox.card(1).textContent, /Recent marks: P · A · E/);
+  checkbox(inbox.card(1)).check(true);
+  checkbox(inbox.card(2)).check(true);
+  inbox.batch.querySelector('textarea').input('Keep this reason');
+  await button(inbox.batch, 'Approve selected').click();
+  assert.match(inbox.notices.at(-1)[0], /did not confirm/i);
+  assert.equal(inbox.notices.at(-1)[1], 'error');
+  assert.equal(inbox.batch.querySelector('textarea').value, 'Keep this reason');
+  assert.ok(inbox.card(1));
+  assert.ok(inbox.card(2));
+});

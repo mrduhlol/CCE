@@ -401,7 +401,10 @@ export async function render({ root, api, h, notify, signal, user }) {
           h('label', {}, 'Subject', subject), h('label', {}, 'Status', status), clear), count, rows, empty));
       refresh();
       if (returnToSession && activePane === 'queue') {
-        (rows.querySelector(`[data-session-id="${returnToSession}"]`) ?? paneButtons.get('queue')).focus();
+        const escapedId = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+          ? CSS.escape(String(returnToSession))
+          : String(returnToSession).replace(/["\\]/g, '\\$&');
+        (rows.querySelector(`[data-session-id="${escapedId}"]`) ?? paneButtons.get('queue')).focus();
       }
       returnToSession = undefined;
     });
@@ -864,12 +867,20 @@ export async function render({ root, api, h, notify, signal, user }) {
       }));
       const review = h('div', { className: 'teacher-row-review' });
       const noteTitle = h('summary', {}, 'Note');
-      const note = h('textarea', { maxlength: 300, rows: 2, oninput: editNote, disabled: cancelled });
-      const flagSelect = h('select', { onchange: editNote, disabled: cancelled },
+      let noteSnapshotted = false;
+      const note = h('textarea', {
+        maxlength: 300, rows: 2, disabled: cancelled,
+        oninput: () => editNote(true),
+        onblur: () => { noteSnapshotted = false; },
+      });
+      const flagSelect = h('select', { onchange: () => editNote(false), disabled: cancelled },
         Object.entries(annotationFlags).map(([value, label]) => h('option', { value }, label)));
-      function editNote() {
+      function editNote(fromTyping) {
         if (locked()) return;
-        snapshot();
+        if (!fromTyping || !noteSnapshotted) {
+          snapshot();
+          if (fromTyping) noteSnapshotted = true;
+        }
         if (flagSelect.value || note.value) annotations[id] = { flag: flagSelect.value || null, note: note.value };
         else delete annotations[id];
         noteTitle.textContent = annotations[id] ? 'Note •' : 'Note';
@@ -1080,7 +1091,10 @@ export async function render({ root, api, h, notify, signal, user }) {
         }
         report(error, 'Attendance could not be saved.');
       } finally {
-        saving = fieldset.disabled = back.disabled = false;
+        saving = false;
+        if (!current()) return;
+        fieldset.disabled = cancelled || cancelledConflict;
+        back.disabled = false;
         updateProgress();
         if (stale) compare.focus();
         else if (publishing && !failed) completion.focus();
@@ -1455,10 +1469,10 @@ export async function render({ root, api, h, notify, signal, user }) {
       void (async () => {
         try {
           const image = await loadImage(savedPhoto);
-          if (cancelledConflict || saving || photo !== savedPhoto || photoCorners !== savedCorners) return;
+          if (!current() || cancelledConflict || saving || photo !== savedPhoto || photoCorners !== savedCorners) return;
           const results = scanRegister(image, savedCorners, session.roster, { preview: true });
           const rectified = await loadImage(results.previewDataUrl);
-          if (cancelledConflict || saving || photo !== savedPhoto || photoCorners !== savedCorners) return;
+          if (!current() || cancelledConflict || saving || photo !== savedPhoto || photoCorners !== savedCorners) return;
           for (const row of results) {
             scans.set(row.studentId, cropMarks(h, rectified, row.boxes));
             updateRow(row.studentId);

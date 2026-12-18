@@ -245,6 +245,7 @@ export function renderCorrectionInbox({
         drafts.delete(target.id);
         resolvedIds.add(target.id);
       }
+      if (!resolvedIds.size) throw new Error('The service did not confirm these decisions. Refresh before retrying.');
       batchReason = '';
       onPendingCount(requests.filter(request => request.state === 'pending').length);
       announce(`${resolvedIds.size} ${resolvedIds.size === 1 ? 'request' : 'requests'} resolved. ${decision === 'approved'
@@ -329,8 +330,9 @@ export function renderCorrectionInbox({
     }
     if (request.recentMarks?.length) {
       const marks = request.recentMarks.slice(-5);
+      const markCode = { present: 'P', absent: 'A', excused: 'E' };
       card.append(h('p', { 'aria-label': `Recent marks: ${marks.join(', ')}` },
-        `Recent marks: ${marks.map(mark => mark === 'present' ? 'P' : 'A').join(' · ')}`));
+        `Recent marks: ${marks.map(mark => markCode[mark] ?? '?').join(' · ')}`));
     }
     card.append(h('div', { className: 'teacher-request-body' }, h('h4', {}, 'Student explanation'), h('p', {}, request.reason)));
     if (blocked) card.append(h('div', { className: 'notice correction-draft-warning', role: 'note' },

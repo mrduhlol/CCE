@@ -97,13 +97,20 @@ export function renderMyClasses({ container, api, h, notify, openSession }) {
     select.value = follow.status ?? '';
     const note = h('textarea', { rows: '2' }, follow.note ?? '');
     const reminder = h('input', { type: 'date', value: follow.reminderDate ?? '' });
+    let pending = false;
+    const saveButton = h('button', { type: 'submit' }, 'Save');
+    const clearButton = button('Clear', () => save(true));
     const save = async clear => {
+      if (pending) return;
+      pending = true;
+      saveButton.disabled = clearButton.disabled = true;
       const payload = { assignmentId: report.assignment.id, studentId: student.studentId, status: clear ? null : select.value || null, note: clear ? '' : note.value, reminderDate: clear ? null : reminder.value || null };
       try { await api('/api/teacher/followups', { method: 'PUT', body: payload }); student.followUp = payload; select.value = payload.status ?? ''; note.value = payload.note; reminder.value = payload.reminderDate ?? ''; notify(clear ? 'Follow-up cleared.' : 'Follow-up saved.'); } catch (e) { error(e); }
+      finally { pending = false; saveButton.disabled = clearButton.disabled = false; }
     };
     return h('details', {}, h('summary', {}, 'Follow-up'), h('form', { onSubmit: e => { e.preventDefault(); save(false); } },
       h('label', {}, 'Status', select), h('label', {}, 'Teacher note', note), h('label', {}, 'Reminder date', reminder),
-      h('div', { className: 'actions' }, h('button', { type: 'submit' }, 'Save'), button('Clear', () => save(true)))));
+      h('div', { className: 'actions' }, saveButton, clearButton)));
   }
   function studentsView() {
     const filter = h('select', { 'aria-label': 'Filter students' }, ...[['all', 'All'], ['below_cutoff', 'Below cutoff'], ['below_minimum', 'Below 75% minimum'], ['consecutive_2', '2+ consecutive absences'], ['recent_3_of_5', '3+ absent in last 5'], ['no_records', 'No records yet']].map(([v, label]) => h('option', { value: v }, label)));
