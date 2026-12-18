@@ -2,6 +2,9 @@ import { createHash } from 'node:crypto';
 
 const MARK_STATUSES = new Set(['present', 'absent', 'excused']);
 const DEFAULT_CUTOFF = 85;
+const MINIMUM_ATTENDANCE = 75;
+const ANNOTATION_FLAGS = new Set(['late', 'left_early', 'verify', null]);
+const FOLLOW_UP_STATUSES = new Set(['needs_discussion', 'spoke', 'adviser', 'completed']);
 
 function fail(status, message) {
   throw Object.assign(new Error(message), { status });
@@ -69,6 +72,30 @@ function normalizedMarks(marks, roster) {
   }));
 }
 
+function optionalNote(value = '', maxLength) {
+  if (typeof value !== 'string' || value.trim().length > maxLength) {
+    fail(400, `Note must be text of at most ${maxLength} characters.`);
+  }
+  return value.trim();
+}
+
+function normalizedAnnotations(annotations, rosterIds) {
+  if (!annotations || typeof annotations !== 'object' || Array.isArray(annotations)) {
+    fail(400, 'Annotations must be an object keyed by student ID.');
+  }
+  const result = {};
+  for (const [key, entry] of Object.entries(annotations)) {
+    const id = positiveId(key, 'Student ID');
+    if (key !== String(id) || !rosterIds.has(id)) fail(400, 'Invalid student in session annotations.');
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) fail(400, 'Invalid annotation.');
+    const { flag = null } = entry;
+    if (!ANNOTATION_FLAGS.has(flag)) fail(400, 'Invalid annotation flag.');
+    const note = optionalNote(entry.note, 300);
+    if (flag || note) result[id] = { flag, note };
+  }
+  return result;
+}
+
 function validatedPhoto(photo) {
   if (photo === null) return photo;
   if (typeof photo !== 'string' || !/^data:image\/[a-z0-9.+-]+(?:;[^,]*)?,.+/is.test(photo)) {
@@ -79,6 +106,63 @@ function validatedPhoto(photo) {
 
 function totals(attended, held) {
   return { attended, held, percent: held ? Math.round(attended * 10000 / held) / 100 : 0 };
+}
+
+function reportDates({ from, to }) {
+  const first = from === undefined ? null : sessionDate(from);
+  const last = to === undefined ? null : sessionDate(to);
+  if (first && last && first > last) fail(400, 'The end date must be on or after the start date.');
+  return { first, last };
+}
+
+function neededClasses(attended, held, target) {
+  const deficit = target * held - 100 * attended;
+  if (deficit <= 1e-9) return 0;
+  // A missed class makes an exact 100% unreachable.
+  return target === 100 ? null : Math.ceil((deficit - 1e-9) / (100 - target));
+}
+
+function newStanding() {
+  return { attended: 0, held: 0, excused: 0, consecutiveAbsences: 0, recentMarks: [] };
+}
+
+function recordMark(standing, status) {
+  if (status === 'excused') {
+    standing.excused++;
+    return;
+  }
+  standing.held++;
+  if (status === 'present') {
+    standing.attended++;
+    standing.consecutiveAbsences = 0;
+  } else {
+    standing.consecutiveAbsences++;
+  }
+  standing.recentMarks.push(status);
+  if (standing.recentMarks.length > 5) standing.recentMarks.shift();
+}
+
+// Both queries stream rows by date. Buffer only one day to order periods like P2 and P10.
+function* chronologicalMarks(records) {
+  const periods = new Intl.Collator(undefined, { numeric: true });
+  const compare = (a, b) => periods.compare(a.period, b.period) || a.sessionId - b.sessionId;
+  let day = [];
+  for (const record of records) {
+    if (day.length && day[0].date !== record.date) {
+      yield* day.sort(compare);
+      day = [];
+    }
+    day.push(record);
+  }
+  yield* day.sort(compare);
+}
+
+function legacyCorrectionOutcome({ state, decisionReason }) {
+  if (state === 'pending') return null;
+  if (decisionReason === 'The published mark was corrected to present.') return 'register_corrected';
+  if (/approved absence|updated to excused/i.test(decisionReason)) return 'excused';
+  if (decisionReason === 'This class was cancelled.') return 'cancelled';
+  return state === 'approved' ? 'teacher_approved' : 'teacher_declined';
 }
 
 export function createAttendance(db) {
@@ -121,6 +205,7 @@ export function createAttendance(db) {
         CHECK (state IN ('awaiting_upload', 'in_review', 'published', 'cancelled')),
       version INTEGER NOT NULL DEFAULT 1,
       draft_marks TEXT NOT NULL DEFAULT '[]',
+      draft_annotations TEXT NOT NULL DEFAULT '{}',
       draft_review TEXT NOT NULL DEFAULT '[]',
       draft_corners TEXT,
       draft_photo TEXT,
@@ -141,6 +226,8 @@ export function createAttendance(db) {
 
     CREATE INDEX IF NOT EXISTS attendance_session_roster_student
       ON attendance_session_roster(student_id, session_id);
+    CREATE INDEX IF NOT EXISTS attendance_sessions_assignment_date
+      ON attendance_sessions(assignment_id, date, period, id);
 
     CREATE TABLE IF NOT EXISTS attendance_revisions (
       session_id INTEGER NOT NULL REFERENCES attendance_sessions(id),
@@ -149,6 +236,7 @@ export function createAttendance(db) {
       actor_id ANY NOT NULL,
       reason TEXT,
       marks TEXT NOT NULL,
+      annotations TEXT NOT NULL DEFAULT '{}',
       photo TEXT,
       photo_hash TEXT REFERENCES attendance_photos(hash),
       created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
@@ -179,12 +267,23 @@ export function createAttendance(db) {
       student_id INTEGER PRIMARY KEY REFERENCES attendance_students(id),
       read_through TEXT NOT NULL
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS attendance_teacher_followups (
+      assignment_id INTEGER NOT NULL REFERENCES attendance_assignments(id),
+      student_id INTEGER NOT NULL REFERENCES attendance_students(id),
+      teacher_key TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('needs_discussion', 'spoke', 'adviser', 'completed')),
+      note TEXT NOT NULL DEFAULT '',
+      reminder_date TEXT,
+      updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+      PRIMARY KEY (assignment_id, student_id, teacher_key)
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS attendance_correction_requests (
       id INTEGER PRIMARY KEY,
       session_id INTEGER NOT NULL,
       student_id INTEGER NOT NULL,
       reason TEXT NOT NULL,
       state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'approved', 'declined')),
+      outcome_kind TEXT,
       decision_reason TEXT,
       decided_by ANY,
       created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
@@ -198,6 +297,9 @@ export function createAttendance(db) {
     db.exec('ALTER TABLE attendance_excuse_ranges ADD COLUMN created_at TEXT');
   }
   const sessionColumns = db.prepare('PRAGMA table_info(attendance_sessions)').all().map(column => column.name);
+  if (!sessionColumns.includes('draft_annotations')) {
+    db.exec("ALTER TABLE attendance_sessions ADD COLUMN draft_annotations TEXT NOT NULL DEFAULT '{}'");
+  }
   if (!sessionColumns.includes('draft_review')) {
     db.exec("ALTER TABLE attendance_sessions ADD COLUMN draft_review TEXT NOT NULL DEFAULT '[]'");
   }
@@ -207,7 +309,11 @@ export function createAttendance(db) {
   if (!sessionColumns.includes('draft_photo_hash')) {
     db.exec('ALTER TABLE attendance_sessions ADD COLUMN draft_photo_hash TEXT REFERENCES attendance_photos(hash)');
   }
-  if (!db.prepare('PRAGMA table_info(attendance_revisions)').all().some(column => column.name === 'photo_hash')) {
+  const revisionColumns = db.prepare('PRAGMA table_info(attendance_revisions)').all().map(column => column.name);
+  if (!revisionColumns.includes('annotations')) {
+    db.exec("ALTER TABLE attendance_revisions ADD COLUMN annotations TEXT NOT NULL DEFAULT '{}'");
+  }
+  if (!revisionColumns.includes('photo_hash')) {
     db.exec('ALTER TABLE attendance_revisions ADD COLUMN photo_hash TEXT REFERENCES attendance_photos(hash)');
   }
   db.exec(`UPDATE attendance_sessions SET period_key = char(1) || id
@@ -226,8 +332,11 @@ export function createAttendance(db) {
     }
   }
 
-  if (db.prepare('PRAGMA table_info(attendance_correction_requests)').all()
-    .some(column => column.name === 'decided_by' && column.type === 'INTEGER')) {
+  const correctionColumns = db.prepare('PRAGMA table_info(attendance_correction_requests)').all();
+  if (!correctionColumns.some(column => column.name === 'outcome_kind')) {
+    db.exec('ALTER TABLE attendance_correction_requests ADD COLUMN outcome_kind TEXT');
+  }
+  if (correctionColumns.some(column => column.name === 'decided_by' && column.type === 'INTEGER')) {
     write(() => db.exec(`
       ALTER TABLE attendance_correction_requests RENAME COLUMN decided_by TO previous_decider;
       ALTER TABLE attendance_correction_requests ADD COLUMN decided_by ANY;
@@ -246,13 +355,43 @@ export function createAttendance(db) {
   const readSession = db.prepare(`
     SELECT ${sessionFields}, a.teacher_key AS teacherKey, s.draft_marks AS draftMarks,
       COALESCE(p.data, s.draft_photo) AS photo, s.draft_photo_hash AS photoHash,
-      s.draft_review AS review, s.draft_corners AS corners,
+      s.draft_review AS review, s.draft_corners AS corners, s.draft_annotations AS draftAnnotations,
       s.published_version AS publishedVersion
     ${sessionTables}
     LEFT JOIN attendance_photos p ON p.hash = s.draft_photo_hash
     WHERE s.id = ?
   `);
   const readSection = db.prepare('SELECT id FROM attendance_sections WHERE id = ?');
+  const assignmentQuery = `
+    SELECT a.id, a.section_id AS sectionId, sec.name AS sectionName, a.subject, a.teacher_id AS teacherId
+    FROM attendance_assignments a JOIN attendance_sections sec ON sec.id = a.section_id
+  `;
+  const assignmentStudents = `
+    SELECT id FROM attendance_students WHERE section_id = ?
+    UNION
+    SELECT roster.student_id FROM attendance_session_roster roster
+    JOIN attendance_sessions s ON s.id = roster.session_id WHERE s.assignment_id = ?
+  `;
+  // A draft can coexist with a publication. Only the publication supplies counted marks.
+  const publishedMarks = `
+    LEFT JOIN attendance_revisions r ON r.session_id = s.id AND r.version = s.published_version
+      AND s.state <> 'cancelled'
+    LEFT JOIN json_each(r.marks) mark`;
+  const effectiveStatus = `CASE
+    WHEN mark.value ->> '$.status' = 'absent' AND EXISTS (
+      SELECT 1 FROM attendance_excuse_ranges e
+      WHERE e.student_id = mark.value ->> '$.studentId' AND s.date BETWEEN e.first_date AND e.last_date
+    ) THEN 'excused'
+    ELSE mark.value ->> '$.status'
+  END`;
+  const studentRecords = `
+    SELECT s.id AS sessionId, s.date, s.period, a.subject, r.created_at AS publishedAt, ${effectiveStatus} AS status
+    FROM attendance_session_roster roster
+    JOIN attendance_sessions s ON s.id = roster.session_id
+    JOIN attendance_assignments a ON a.id = s.assignment_id
+    ${publishedMarks} ON mark.value ->> '$.studentId' = roster.student_id
+    WHERE roster.student_id = ? AND s.state <> 'cancelled'
+  `;
   const readRoster = db.prepare(`
     SELECT id, roll_number AS rollNumber, name FROM attendance_students
     WHERE section_id = ? ORDER BY id
@@ -273,15 +412,15 @@ export function createAttendance(db) {
   const updateSession = db.prepare(`
     UPDATE attendance_sessions
     SET state = ?, version = version + 1, draft_marks = ?, draft_photo = NULL, draft_photo_hash = ?,
-      draft_review = ?, draft_corners = ?, published_version = ?
+      draft_review = ?, draft_corners = ?, draft_annotations = ?, published_version = ?
     WHERE id = ? AND version = ?
   `);
   const addRevision = db.prepare(`
-    INSERT INTO attendance_revisions (session_id, version, action, actor_id, reason, marks, photo, photo_hash)
-    VALUES (?, ?, ?, ?, ?, ?, NULL, ?)
+    INSERT INTO attendance_revisions (session_id, version, action, actor_id, reason, marks, photo_hash, annotations)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const readPublication = db.prepare(`
-    SELECT marks, photo, photo_hash AS photoHash FROM attendance_revisions WHERE session_id = ? AND version = ?
+    SELECT marks, photo, photo_hash AS photoHash, annotations FROM attendance_revisions WHERE session_id = ? AND version = ?
   `);
   const readRevisionPhoto = db.prepare(`
     SELECT COALESCE(p.data, r.photo) AS photo FROM attendance_revisions r
@@ -299,7 +438,7 @@ export function createAttendance(db) {
   `);
   const resolveOpen = db.prepare(`
     UPDATE attendance_correction_requests
-    SET state = ?, decision_reason = ?, decided_by = ?, decided_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+    SET state = ?, outcome_kind = ?, decision_reason = ?, decided_by = ?, decided_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
     WHERE state = 'pending' AND session_id = ? AND (? IS NULL OR student_id = ?)
   `);
 
@@ -322,6 +461,16 @@ export function createAttendance(db) {
     return row;
   }
 
+  function authorizedAssignment(user, id) {
+    requireStaff(user);
+    const assignment = db.prepare(`${assignmentQuery} WHERE a.id = ?`).get(positiveId(id, 'Assignment ID'));
+    if (!assignment) fail(404, 'Assignment not found.');
+    if (user.role === 'teacher' && String(assignment.teacherId) !== String(user.id)) {
+      fail(403, 'This assignment belongs to another teacher.');
+    }
+    return { ...assignment };
+  }
+
   function requireCurrent(row, version) {
     if (row.version !== positiveId(version, 'Version')) fail(409, 'The session version has changed.');
     if (row.state === 'cancelled') fail(409, 'This session has been cancelled.');
@@ -334,8 +483,9 @@ export function createAttendance(db) {
     return hash;
   }
 
-  function applySessionUpdate(row, state, marks, photoHash, publishedVersion, review = '[]', corners = row.corners) {
-    const result = updateSession.run(state, marks, photoHash, review, corners, publishedVersion, row.id, row.version);
+  function applySessionUpdate(row, state, marks, photoHash, publishedVersion,
+    { review = '[]', corners = row.corners, annotations = row.draftAnnotations } = {}) {
+    const result = updateSession.run(state, marks, photoHash, review, corners, annotations, publishedVersion, row.id, row.version);
     if (result.changes !== 1) fail(409, 'The session version has changed.');
     if (row.photoHash !== null && row.photoHash !== photoHash) deleteUnusedPhoto.run(row.photoHash);
   }
@@ -344,11 +494,13 @@ export function createAttendance(db) {
     const withAccounts = hasAccounts.get();
     const history = db.prepare(`
       SELECT r.version, r.action, r.actor_id AS actorId, ${withAccounts ? 'a.username' : 'NULL'} AS actorUsername,
-        r.reason, r.marks, r.created_at AS createdAt
+        r.reason, r.marks, r.annotations, r.created_at AS createdAt
       FROM attendance_revisions r
       ${withAccounts ? 'LEFT JOIN accounts a ON a.id = r.actor_id' : ''}
       WHERE r.session_id = ? AND r.version <= ? ORDER BY r.version
-    `).all(row.id, row.version).map(entry => ({ ...entry, marks: JSON.parse(entry.marks), photo: null }));
+    `).all(row.id, row.version).map(entry => ({
+      ...entry, marks: JSON.parse(entry.marks), annotations: JSON.parse(entry.annotations), photo: null,
+    }));
     // Correction evidence follows the publication even if a newer draft replaced the photo.
     const publication = history.findLast(entry => entry.action === 'publish' &&
       (row.state === 'cancelled' || entry.version === row.publishedVersion));
@@ -358,6 +510,7 @@ export function createAttendance(db) {
       version: row.version,
       roster: readSnapshot.all(row.id).map(student => ({ ...student })),
       marks: JSON.parse(row.draftMarks),
+      annotations: JSON.parse(row.draftAnnotations),
       review: JSON.parse(row.review),
       photoCorners: row.corners === null ? null : JSON.parse(row.corners),
       photo: row.photo,
@@ -368,6 +521,141 @@ export function createAttendance(db) {
   function getCutoff() {
     return db.prepare('SELECT cutoff FROM attendance_settings WHERE id = 1').get()?.cutoff
       ?? DEFAULT_CUTOFF;
+  }
+
+  function decideCorrectionBatch(user, input) {
+    requireStaff(user);
+    const { requestIds, decision, reason } = input ?? {};
+    if (!Array.isArray(requestIds) || !requestIds.length || requestIds.length > 100 ||
+        requestIds.some(id => !Number.isSafeInteger(id) || id < 1) || new Set(requestIds).size !== requestIds.length) {
+      fail(400, 'Choose between 1 and 100 unique correction request IDs.');
+    }
+    const explanation = requiredText(reason, 'Decision reason', 1000);
+    if (decision !== 'approved' && decision !== 'declined') fail(400, 'Choose approve or decline.');
+    return write(() => {
+      const readRequest = db.prepare(`
+        SELECT id, session_id AS sessionId, student_id AS studentId, state
+        FROM attendance_correction_requests WHERE id = ?
+      `);
+      const requests = requestIds.map(id => readRequest.get(id));
+      if (requests.some(request => !request)) fail(404, 'Correction request not found.');
+      const { sessionId } = requests[0];
+      if (requests.some(request => request.sessionId !== sessionId)) fail(400, 'Choose requests for one session.');
+      const row = authorizedSession(user, sessionId);
+      if (requests.some(request => request.state !== 'pending')) fail(409, 'This request has already been resolved.');
+      if (decision === 'approved') {
+        if (row.state !== 'published') fail(409, 'Finish the attendance draft before approving this request.');
+        const publication = readPublication.get(sessionId, row.publishedVersion);
+        const marks = JSON.parse(publication.marks);
+        const targets = new Set(requests.map(request => request.studentId));
+        const absent = new Set(marks.filter(mark => mark.status === 'absent').map(mark => mark.studentId));
+        for (const studentId of targets) {
+          if (!absent.has(studentId) || hasExcuse.get(studentId, row.date)) {
+            fail(409, 'This class no longer has an unexcused absence for this student.');
+          }
+        }
+        for (const mark of marks) {
+          if (targets.has(mark.studentId)) mark.status = 'present';
+        }
+        const marksJson = JSON.stringify(marks);
+        const photoHash = publication.photoHash ?? storePhoto(publication.photo);
+        addRevision.run(sessionId, row.version + 1, 'publish', user.id, explanation, marksJson, photoHash, publication.annotations);
+        applySessionUpdate(row, 'published', marksJson, photoHash, row.version + 1, { annotations: publication.annotations });
+      }
+      const decide = db.prepare(`
+        UPDATE attendance_correction_requests
+        SET state = ?, outcome_kind = ?, decision_reason = ?, decided_by = ?, decided_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+        WHERE id = ? RETURNING id, state, decision_reason AS decisionReason
+      `);
+      const decided = requestIds.map(id => decide.get(decision, `teacher_${decision}`, explanation, user.id, id));
+      return { sessionId, decided };
+    });
+  }
+
+  function classReport(user, assignment, { first, last }, cutoff, overview = false) {
+    const roster = db.prepare(`
+      SELECT st.id AS studentId, st.roll_number AS rollNumber, st.name,
+        f.status, f.note, f.reminder_date AS reminderDate, f.updated_at AS updatedAt
+      FROM attendance_students st
+      LEFT JOIN attendance_teacher_followups f
+        ON f.assignment_id = ? AND f.student_id = st.id AND f.teacher_key = ?
+      WHERE st.id IN (${assignmentStudents})
+    `).all(assignment.id, String(user.id), assignment.sectionId, assignment.id);
+    const byStudent = new Map();
+    for (const { studentId, rollNumber, name, status, note, reminderDate, updatedAt } of roster) {
+      byStudent.set(studentId, {
+        studentId, rollNumber, name, ...newStanding(),
+        followUp: status ? { status, note, reminderDate, updatedAt } : null,
+      });
+    }
+
+    const records = db.prepare(`
+      SELECT s.id AS sessionId, s.date, s.period, s.state, s.version, r.version AS publication,
+        mark.value ->> '$.studentId' AS studentId, ${effectiveStatus} AS status
+      FROM attendance_sessions s ${publishedMarks}
+      WHERE s.assignment_id = ? AND (? IS NULL OR s.date >= ?) AND (? IS NULL OR s.date <= ?)
+      ORDER BY s.date, s.id
+    `).iterate(assignment.id, first, first, last, last);
+    const sessions = [];
+    let publishedCount = 0;
+    let cancelledCount = 0;
+    let attended = 0;
+    let held = 0;
+    for (const { sessionId: id, date, period, state, version, publication, studentId, status } of chronologicalMarks(records)) {
+      let session = sessions.at(-1);
+      if (session?.id !== id) {
+        session = { id, date, period, state, version, presentCount: 0, absentCount: 0, excusedCount: 0, heldCount: 0 };
+        if (!overview) session.marks = {};
+        sessions.push(session);
+        if (state === 'cancelled') cancelledCount++;
+        else if (publication !== null) publishedCount++;
+      }
+      if (status === null) continue;
+      if (!overview) session.marks[studentId] = status;
+      recordMark(byStudent.get(studentId), status);
+      if (status === 'excused') {
+        session.excusedCount++;
+        continue;
+      }
+      held++;
+      session.heldCount++;
+      if (status === 'present') {
+        attended++;
+        session.presentCount++;
+      } else {
+        session.absentCount++;
+      }
+    }
+    for (const session of sessions) {
+      session.percent = totals(session.presentCount, session.heldCount).percent;
+    }
+    const students = Array.from(byStudent.values(), student => {
+      const { attended, held } = student;
+      const neededForMinimum = neededClasses(attended, held, MINIMUM_ATTENDANCE);
+      const neededForCutoff = neededClasses(attended, held, cutoff);
+      return {
+        ...student, absent: held - attended, percent: totals(attended, held).percent,
+        belowCutoff: neededForCutoff !== 0, belowMinimum: neededForMinimum !== 0,
+        neededForMinimum, neededForCutoff,
+      };
+    });
+    const summary = {
+      scheduledCount: sessions.length, publishedCount,
+      pendingCount: sessions.length - publishedCount - cancelledCount, cancelledCount,
+      ...totals(attended, held),
+      belowCutoffCount: students.filter(student => student.belowCutoff).length,
+      belowMinimumCount: students.filter(student => student.belowMinimum).length,
+    };
+    if (overview) {
+      const { id: assignmentId, sectionId, sectionName, subject } = assignment;
+      return {
+        assignmentId, sectionId, sectionName, subject, studentCount: students.length, ...summary,
+        lowAttendanceSessions: sessions.filter(s => neededClasses(s.presentCount, s.heldCount, cutoff) !== 0),
+      };
+    }
+    const rolls = new Intl.Collator(undefined, { numeric: true });
+    students.sort((a, b) => rolls.compare(a.rollNumber, b.rollNumber) || a.studentId - b.studentId);
+    return { assignment, cutoff, minimumAttendance: MINIMUM_ATTENDANCE, sessions, students, summary };
   }
 
   return {
@@ -402,12 +690,55 @@ export function createAttendance(db) {
     },
 
     assignments() {
-      return db.prepare(`
-        SELECT a.id, a.section_id AS sectionId, s.name AS sectionName,
-          a.subject, a.teacher_id AS teacherId
-        FROM attendance_assignments a JOIN attendance_sections s ON s.id = a.section_id
-        ORDER BY s.name, a.subject, a.id
-      `).all().map(row => ({ ...row }));
+      return db.prepare(`${assignmentQuery} ORDER BY sec.name, a.subject, a.id`).all().map(row => ({ ...row }));
+    },
+
+    teacherClasses(user, range = {}) {
+      requireStaff(user);
+      const dates = reportDates(range);
+      const cutoff = getCutoff();
+      const where = user.role === 'teacher' ? 'WHERE a.teacher_key = ?' : '';
+      const parameters = user.role === 'teacher' ? [String(user.id)] : [];
+      const assignments = db.prepare(`${assignmentQuery} ${where} ORDER BY sec.name, a.subject, a.id`).all(...parameters);
+      return {
+        cutoff, minimumAttendance: MINIMUM_ATTENDANCE,
+        classes: assignments.map(assignment => classReport(user, assignment, dates, cutoff, true)),
+      };
+    },
+
+    teacherClassReport(user, assignmentId, range = {}) {
+      const assignment = authorizedAssignment(user, assignmentId);
+      return classReport(user, assignment, reportDates(range), getCutoff());
+    },
+
+    setTeacherFollowUp(user, input) {
+      if (user?.role !== 'teacher' || user.id == null) fail(403, 'Teacher access is required.');
+      const { assignmentId, studentId, status, note, reminderDate } = input ?? {};
+      const student = positiveId(studentId, 'Student ID');
+      if (status !== null && !FOLLOW_UP_STATUSES.has(status)) fail(400, 'Choose a valid follow-up status.');
+      const text = optionalNote(note, 500);
+      const reminder = reminderDate == null ? null : sessionDate(reminderDate);
+      return write(() => {
+        const assignment = authorizedAssignment(user, assignmentId);
+        if (!db.prepare(`SELECT 1 WHERE ? IN (${assignmentStudents})`).get(student, assignment.sectionId, assignment.id)) {
+          fail(400, 'This student is outside the assignment roster.');
+        }
+        const key = [assignment.id, student, String(user.id)];
+        if (status === null) {
+          db.prepare(`DELETE FROM attendance_teacher_followups
+            WHERE assignment_id = ? AND student_id = ? AND teacher_key = ?`).run(...key);
+          return { assignmentId: assignment.id, studentId: student, status: null };
+        }
+        return db.prepare(`
+          INSERT INTO attendance_teacher_followups (assignment_id, student_id, teacher_key, status, note, reminder_date)
+          VALUES (?, ?, ?, ?, ?, ?)
+          ON CONFLICT (assignment_id, student_id, teacher_key) DO UPDATE SET
+            status = excluded.status, note = excluded.note, reminder_date = excluded.reminder_date,
+            updated_at = excluded.updated_at
+          RETURNING assignment_id AS assignmentId, student_id AS studentId, status, note,
+            reminder_date AS reminderDate, updated_at AS updatedAt
+        `).get(...key, status, text, reminder);
+      });
     },
 
     importRoster(sectionId, rows) {
@@ -479,7 +810,7 @@ export function createAttendance(db) {
     },
 
     save(user, id, input) {
-      const { version, marks, photo, photoCorners, review, reason, publish = false } = input ?? {};
+      const { version, marks, annotations, photo, photoCorners, review, reason, publish = false } = input ?? {};
       return write(() => {
         const row = authorizedSession(user, id);
         requireCurrent(row, version);
@@ -488,6 +819,8 @@ export function createAttendance(db) {
         const nextMarks = marks === undefined ? JSON.parse(row.draftMarks) : normalizedMarks(marks, snapshot);
         const nextReview = review === undefined ? JSON.parse(row.review) : review;
         const rosterIds = new Set(snapshot.map(student => student.id));
+        const nextAnnotations = annotations === undefined ? row.draftAnnotations
+          : JSON.stringify(normalizedAnnotations(annotations, rosterIds));
         if (!Array.isArray(nextReview) || nextReview.some(id => !rosterIds.has(id)) ||
             new Set(nextReview).size !== nextReview.length) fail(400, 'Invalid review rows.');
         const nextPhoto = photo === undefined ? row.photo : validatedPhoto(photo);
@@ -510,17 +843,19 @@ export function createAttendance(db) {
           const optionalReason = typeof reason === 'string' ? reason.trim() || null : reason;
           const auditReason = row.publishedVersion !== null || optionalReason != null
             ? requiredText(optionalReason, 'Publication reason', 1000) : null;
-          addRevision.run(row.id, nextVersion, 'publish', user.id, auditReason, marksJson, photoHash);
+          addRevision.run(row.id, nextVersion, 'publish', user.id, auditReason, marksJson, photoHash, nextAnnotations);
           for (const mark of nextMarks) {
             if (mark.status === 'present') {
-              resolveOpen.run('approved', 'The published mark was corrected to present.', user.id, row.id, mark.studentId, mark.studentId);
+              resolveOpen.run('approved', 'register_corrected', 'The published mark was corrected to present.',
+                user.id, row.id, mark.studentId, mark.studentId);
             } else if (mark.status === 'excused') {
-              resolveOpen.run('declined', 'The published mark was updated to excused.', user.id, row.id, mark.studentId, mark.studentId);
+              resolveOpen.run('declined', 'excused', 'The published mark was updated to excused.',
+                user.id, row.id, mark.studentId, mark.studentId);
             }
           }
         }
         applySessionUpdate(row, publish ? 'published' : 'in_review', marksJson, photoHash,
-          publish ? nextVersion : row.publishedVersion, JSON.stringify(nextReview), corners);
+          publish ? nextVersion : row.publishedVersion, { review: JSON.stringify(nextReview), corners, annotations: nextAnnotations });
         return sessionDetail(readSession.get(row.id));
       });
     },
@@ -533,8 +868,8 @@ export function createAttendance(db) {
         requireCurrent(row, version);
         const explanation = requiredText(reason, 'Cancellation reason', 1000);
         const photoHash = row.photoHash ?? storePhoto(row.photo);
-        addRevision.run(row.id, row.version + 1, 'cancel', user.id, explanation, row.draftMarks, photoHash);
-        resolveOpen.run('declined', 'This class was cancelled.', user.id, row.id, null, null);
+        addRevision.run(row.id, row.version + 1, 'cancel', user.id, explanation, row.draftMarks, photoHash, row.draftAnnotations);
+        resolveOpen.run('declined', 'cancelled', 'This class was cancelled.', user.id, row.id, null, null);
         applySessionUpdate(row, 'cancelled', row.draftMarks, photoHash, row.publishedVersion);
         db.prepare('UPDATE attendance_sessions SET period_key = char(1) || id WHERE id = ?').run(row.id);
         return sessionDetail(readSession.get(row.id));
@@ -559,7 +894,7 @@ export function createAttendance(db) {
         if (!record) fail(409, 'This date range is already recorded.');
         db.prepare(`
           UPDATE attendance_correction_requests
-          SET state = 'declined', decision_reason = 'An approved absence covers this class.', decided_by = ?,
+          SET state = 'declined', outcome_kind = 'excused', decision_reason = 'An approved absence covers this class.', decided_by = ?,
             decided_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
           WHERE state = 'pending' AND student_id = ? AND session_id IN (
             SELECT id FROM attendance_sessions WHERE date BETWEEN ? AND ?
@@ -579,10 +914,30 @@ export function createAttendance(db) {
       requireStaff(user);
       const where = user.role === 'teacher' ? 'WHERE a.teacher_key = ?' : '';
       const parameters = user.role === 'teacher' ? [String(user.id)] : [];
-      return db.prepare(`SELECT ${requestFields}, sec.roll_number AS rollNumber, sec.name AS studentName
-        ${requestTables} JOIN attendance_session_roster sec
-          ON sec.session_id = c.session_id AND sec.student_id = c.student_id
+      const requests = db.prepare(`SELECT ${requestFields}, roster.roll_number AS rollNumber, roster.name AS studentName,
+          sec.name AS sectionName, s.state AS sessionState, s.assignment_id AS assignmentId, c.outcome_kind AS outcomeKind
+        ${requestTables} JOIN attendance_sections sec ON sec.id = s.section_id
+        JOIN attendance_session_roster roster ON roster.session_id = c.session_id AND roster.student_id = c.student_id
         ${where} ${order}`).all(...parameters);
+      const records = db.prepare(`${studentRecords} ORDER BY s.date, s.id`);
+      const standings = new Map();
+      return requests.map(request => {
+        if (!standings.has(request.studentId)) {
+          const subjects = new Map();
+          for (const { subject, status } of chronologicalMarks(records.iterate(request.studentId))) {
+            if (!status) continue;
+            const key = subject.toLowerCase();
+            if (!subjects.has(key)) subjects.set(key, newStanding());
+            recordMark(subjects.get(key), status);
+          }
+          standings.set(request.studentId, subjects);
+        }
+        const { attended, held, recentMarks } = standings.get(request.studentId).get(request.subject.toLowerCase()) ?? newStanding();
+        return {
+          ...request, subjectStanding: totals(attended, held), recentMarks,
+          outcomeKind: request.outcomeKind ?? legacyCorrectionOutcome(request),
+        };
+      });
     },
 
     requestCorrection(user, input) {
@@ -606,38 +961,12 @@ export function createAttendance(db) {
       });
     },
 
+    decideCorrectionBatch,
+
     decideCorrection(user, id, input) {
       requireStaff(user);
-      const requestId = positiveId(id, 'Request ID');
-      const { decision, reason } = input ?? {};
-      const explanation = requiredText(reason, 'Decision reason', 1000);
-      if (decision !== 'approved' && decision !== 'declined') fail(400, 'Choose approve or decline.');
-      return write(() => {
-        const request = db.prepare('SELECT * FROM attendance_correction_requests WHERE id = ?').get(requestId);
-        if (!request) fail(404, 'Correction request not found.');
-        const row = authorizedSession(user, request.session_id);
-        if (request.state !== 'pending') fail(409, 'This request has already been resolved.');
-        if (decision === 'approved') {
-          if (row.state !== 'published') fail(409, 'Finish the attendance draft before approving this request.');
-          const publication = readPublication.get(row.id, row.publishedVersion);
-          const current = JSON.parse(publication.marks);
-          if (hasExcuse.get(request.student_id, row.date) ||
-              current.find(mark => mark.studentId === request.student_id)?.status !== 'absent') {
-            fail(409, 'This class no longer has an unexcused absence for this student.');
-          }
-          const marks = current.map(mark =>
-            mark.studentId === request.student_id ? { ...mark, status: 'present' } : mark);
-          const marksJson = JSON.stringify(marks);
-          const photoHash = publication.photoHash ?? storePhoto(publication.photo);
-          addRevision.run(row.id, row.version + 1, 'publish', user.id, explanation, marksJson, photoHash);
-          applySessionUpdate(row, 'published', marksJson, photoHash, row.version + 1);
-        }
-        return db.prepare(`
-          UPDATE attendance_correction_requests
-          SET state = ?, decision_reason = ?, decided_by = ?, decided_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-          WHERE id = ? RETURNING id, state, decision_reason AS decisionReason
-        `).get(decision, explanation, user.id, requestId);
-      });
+      const requestIds = [positiveId(id, 'Request ID')];
+      return decideCorrectionBatch(user, { ...input, requestIds }).decided[0];
     },
 
     studentTools(studentId) {
@@ -729,22 +1058,7 @@ export function createAttendance(db) {
       const assignedSubjects = db.prepare(`
         SELECT DISTINCT subject FROM attendance_assignments WHERE section_id = ? ORDER BY subject
       `).all(profile.sectionId).map(({ subject }) => subject);
-      const records = db.prepare(`
-        SELECT s.id AS sessionId, s.date, s.period, a.subject, r.created_at AS publishedAt, CASE
-          WHEN mark.value ->> '$.status' = 'absent' AND EXISTS (
-            SELECT 1 FROM attendance_excuse_ranges e
-            WHERE e.student_id = roster.student_id AND s.date BETWEEN e.first_date AND e.last_date
-          ) THEN 'excused'
-          ELSE mark.value ->> '$.status'
-        END AS status
-        FROM attendance_session_roster roster
-        JOIN attendance_sessions s ON s.id = roster.session_id
-        JOIN attendance_assignments a ON a.id = s.assignment_id
-        LEFT JOIN attendance_revisions r ON r.session_id = s.id AND r.version = s.published_version
-        LEFT JOIN json_each(r.marks) mark ON mark.value ->> '$.studentId' = roster.student_id
-        WHERE roster.student_id = ? AND s.state <> 'cancelled'
-        ORDER BY s.date DESC, s.period, s.id
-      `).all(student);
+      const records = db.prepare(`${studentRecords} ORDER BY s.date DESC, s.period, s.id`).all(student);
 
       let attended = 0;
       let held = 0;

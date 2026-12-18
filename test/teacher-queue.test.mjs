@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { teacherSessionQueue } from '../public/teacher.mjs';
+import { render, teacherSessionQueue } from '../public/teacher.mjs';
+import { loadLocalDraft, saveLocalDraft } from '../public/teacher-draft.mjs';
 
 const today = '2026-12-09';
 const sessions = [
@@ -26,4 +27,619 @@ test('teacher queue search combines section, subject, and status filters', () =>
   assert.deepEqual(queue({ queue: 'all', search: '  SECTION A ', subject: 'Data Structures', state: 'in_review' }), [2]);
   assert.deepEqual(queue({ queue: 'upcoming', search: '12-10', section: 'Section A', subject: 'Digital Logic' }), [5]);
   assert.deepEqual(queue({ queue: 'due', section: 'Section B', state: 'published' }), []);
+});
+
+// The editor is driven through render(), real listeners, and the same element builder
+// as the portal. Model only the DOM APIs used here, including focus and event bubbling.
+class Element extends EventTarget {
+  constructor(tag, ownerDocument) {
+    super();
+    this.tagName = tag.toUpperCase();
+    this.ownerDocument = ownerDocument;
+    this.childNodes = [];
+    this.attrs = new Map();
+    this.dataset = {};
+    this.parentElement = null;
+    this.hidden = this.disabled = false;
+  }
+
+  get parentNode() { return this.parentElement; }
+  get children() { return this.childNodes.filter(node => node instanceof Element); }
+  get firstElementChild() { return this.children[0]; }
+  get options() { return this.children; }
+  get selectedIndex() { return this.options.findIndex(option => option.value === this.value); }
+  get tHead() { return this.querySelector('thead'); }
+  get tBodies() { return this.children.filter(child => child.tagName === 'TBODY'); }
+  get rows() { return this.children; }
+  get cells() { return this.children; }
+  get cellIndex() { return this.parentElement.cells.indexOf(this); }
+  get value() { return this._value ?? (this.tagName === 'SELECT' ? this.options[0]?.value : '') ?? ''; }
+  set value(value) { this._value = String(value); }
+  get textContent() { return this.childNodes.map(node => node.textContent ?? node).join(''); }
+  set textContent(value) { this.replaceChildren(String(value)); }
+
+  setAttribute(name, value) {
+    this.attrs.set(name, String(value));
+    if (name === 'hidden' || name === 'disabled') this[name] = true;
+    if (name === 'id' || name === 'value') this[name] = String(value);
+    if (name.startsWith('data-')) {
+      this.dataset[name.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = String(value);
+    }
+    assert.doesNotMatch(name, /^(?:on|style$)/i, 'no inline handler or style attributes');
+  }
+
+  getAttribute(name) { return this.attrs.get(name) ?? null; }
+  removeAttribute(name) { this.attrs.delete(name); }
+
+  append(...nodes) {
+    for (const node of nodes) {
+      if (node instanceof Element) {
+        node.remove();
+        node.parentElement = this;
+      }
+      this.childNodes.push(node);
+    }
+  }
+
+  replaceChildren(...nodes) {
+    for (const node of this.children) node.parentElement = null;
+    this.childNodes = [];
+    this.append(...nodes);
+  }
+
+  remove() {
+    if (!this.parentElement) return;
+    const siblings = this.parentElement.childNodes;
+    siblings.splice(siblings.indexOf(this), 1);
+    this.parentElement = null;
+  }
+
+  after(node) {
+    const parent = this.parentElement;
+    parent.childNodes.splice(parent.childNodes.indexOf(this) + 1, 0, node);
+    node.parentElement = parent;
+  }
+
+  prepend(node) { this.append(node); this.childNodes.unshift(this.childNodes.pop()); }
+
+  matches(selectors) {
+    return selectors.split(/,\s*/).some(selector => {
+      if (selector === 'button:not(.teacher-mark)') return this.tagName === 'BUTTON' && !this.matches('.teacher-mark');
+      if (selector === '[hidden]') return this.hidden;
+      if (selector.startsWith('.')) return (this.getAttribute('class') ?? '').split(' ').includes(selector.slice(1));
+      const match = /^([\w-]+)?(?:\[([\w-]+)(?:="([^"]*)")?\])?$/.exec(selector);
+      assert.ok(match, 'unsupported fixture selector ' + selector);
+      const [, tag, attr, value] = match;
+      return (!tag || this.tagName === tag.toUpperCase()) &&
+        (!attr || (value === undefined ? this.attrs.has(attr) : this.getAttribute(attr) === value));
+    });
+  }
+
+  querySelectorAll(selector) {
+    return this.children.flatMap(child => [...(child.matches(selector) ? [child] : []), ...child.querySelectorAll(selector)]);
+  }
+
+  querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
+  closest(selector) { return this.matches(selector) ? this : this.parentElement?.closest(selector) ?? null; }
+  contains(node) { return !!node && (node === this || this.contains(node.parentElement)); }
+  scrollIntoView() {}
+  focus() {
+    this.ownerDocument.activeElement = this;
+    this.emit('focusin');
+  }
+  emit(type, props = {}) {
+    const event = Object.assign(new Event(type, { cancelable: true, bubbles: true }), props);
+    // EventTarget dispatches at a single node. Preserve the originating target along the path.
+    Object.defineProperty(event, 'target', { value: this });
+    for (let node = this; node; node = node.parentElement) node.dispatchEvent(event);
+    return event;
+  }
+}
+
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+function installGlobal(t, name, value) {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, name);
+  Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+  t.after(() => {
+    if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+    else delete globalThis[name];
+  });
+}
+
+// A request completes before its transaction; clone persisted values like IndexedDB.
+function memoryDatabase() {
+  const records = new Map();
+  function read(result) {
+    const request = { result: structuredClone(result) };
+    queueMicrotask(() => request.onsuccess());
+    return request;
+  }
+  return {
+    open() {
+      const db = {
+        close() {},
+        transaction() {
+          const tx = { objectStore: () => ({
+            put: item => records.set(item.key, structuredClone(item)),
+            get: key => read(records.get(key)),
+            delete: key => records.delete(key),
+            openCursor() {
+              const entries = [...records.values()][Symbol.iterator]();
+              const request = {};
+              function advance() {
+                const { value } = entries.next();
+                request.result = value ? { value, delete: () => records.delete(value.key), continue: advance } : null;
+                request.onsuccess();
+              }
+              queueMicrotask(advance);
+              return request;
+            },
+          }) };
+          queueMicrotask(() => queueMicrotask(() => tx.oncomplete()));
+          return tx;
+        },
+      };
+      const request = { result: db };
+      queueMicrotask(() => request.onsuccess());
+      return request;
+    },
+  };
+}
+
+const teacher = { id: 24, username: 'staff', role: 'teacher' };
+const register = {
+  id: 37, sectionId: 2, sectionName: 'Section A', subject: 'Logic', date: '2020-01-09', period: 1,
+  state: 'in_review', version: 3, marks: [], review: [], history: [], annotations: {}, photo: null, photoCorners: null,
+  roster: [{ id: 1, rollNumber: '10', name: 'Bea' }, { id: 2, rollNumber: '2', name: 'Zoe' },
+    { id: 3, rollNumber: '21', name: 'Ada' }],
+};
+const mark = (studentId, status) => ({ studentId, status });
+
+async function desk(t, { detail = structuredClone(register), routes = {}, portal = false } = {}) {
+  const document = new EventTarget();
+  document.createElement = tag => new Element(tag, document);
+  document.body = document.createElement('body');
+  document.activeElement = document.body;
+  const nodes = new Map();
+  function add(tag, id, parent = document.body) {
+    const node = document.createElement(tag);
+    node.setAttribute('id', id);
+    parent.append(node);
+    nodes.set(id, node);
+    return node;
+  }
+  document.getElementById = id => nodes.get(id);
+  document.querySelector = selector => document.body.querySelector(selector);
+  const header = add('header', 'header');
+  header.setAttribute('class', 'site-header');
+  add('strong', 'account-username', header);
+  add('small', 'account-role', header);
+  add('button', 'logout', header);
+  const landing = add('section', 'landing');
+  const login = add('form', 'login-form', landing);
+  login.elements = { username: add('input', 'username', login), password: add('input', 'password', login) };
+  login.elements.password.select = () => {};
+  login.reset = () => { for (const input of Object.values(login.elements)) input.value = ''; };
+  add('button', 'submit', login).setAttribute('type', 'submit');
+  add('button', 'password-toggle', login);
+  add('p', 'login-notice', login);
+  const workspace = add('section', 'workspace');
+  for (const id of ['portal-title', 'portal-description', 'portal-role', 'portal-nav', 'notice']) add('div', id, workspace);
+  const root = add('div', 'portal', workspace);
+
+  const window = new EventTarget();
+  window.confirm = () => false;
+  document.defaultView = window;
+  let controller = new AbortController();
+  t.after(() => { controller.abort(); window.dispatchEvent(new Event('pagehide')); });
+  installGlobal(t, 'indexedDB', memoryDatabase());
+  installGlobal(t, 'document', document);
+  installGlobal(t, 'window', window);
+  installGlobal(t, 'Node', Element);
+  installGlobal(t, 'location', { pathname: portal ? '/' : '/fixture' });
+  const preferences = new Map();
+  installGlobal(t, 'localStorage', { getItem: key => preferences.get(key), setItem: (key, value) => preferences.set(key, value) });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+
+  const calls = [];
+  const path = '/api/sessions/' + detail.id;
+  const api = async (url, { method = 'GET', body } = {}) => {
+    calls.push({ url, method, body: structuredClone(body) });
+    if (Object.hasOwn(routes, method + ' ' + url)) return routes[method + ' ' + url](body);
+    if (url === '/api/me') return teacher;
+    if (url === '/api/sessions') return [{ ...detail }];
+    if (url === '/api/corrections') return [];
+    if (url === path && method === 'GET') return detail;
+    if (url === path && method === 'PUT') {
+      const state = body.publish ? 'published' : 'in_review';
+      const history = body.publish ? [...detail.history, { ...body, action: 'publish', createdAt: detail.date }] : detail.history;
+      detail = { ...detail, ...body, version: body.version + 1, state, history };
+      return detail;
+    }
+    throw new Error('Unexpected fixture request ' + method + ' ' + url);
+  };
+
+  if (portal) {
+    installGlobal(t, 'fetch', async (url, options) => {
+      const headers = { 'Content-Type': 'application/json' };
+      try {
+        const result = await api(url, { ...options, body: options.body && JSON.parse(options.body) });
+        return Response.json(result);
+      } catch (error) {
+        return new Response(JSON.stringify({ error: error.message }), { status: error.status ?? 500, headers });
+      }
+    });
+    installGlobal(t, 'FormData', class {
+      constructor(form) { this.inputs = form.elements; }
+      get(name) { return this.inputs[name].value; }
+    });
+  }
+  const { h } = await import('../public/app.mjs?desk=' + encodeURIComponent(t.name));
+  const notices = [];
+  const mount = () => render({ h, root, api, signal: controller.signal, user: teacher, notify: message => notices.push(message) });
+  async function reload() {
+    controller.abort();
+    controller = new AbortController();
+    await mount();
+  }
+  if (!portal) await mount();
+  await settle();
+  return { root, calls, notices, path, document, nodes, reload, puts: () => calls.filter(call => call.method === 'PUT') };
+}
+
+function button(scope, label) {
+  const found = scope.querySelectorAll('button').find(node => node.textContent === label);
+  assert.ok(found, 'expected button ' + label);
+  return found;
+}
+function click(control) {
+  assert.ok(control && !control.disabled && !control.closest('[hidden]') && !control.closest('fieldset')?.disabled,
+    'expected an enabled, visible control');
+  control.focus();
+  control.emit('click');
+}
+function change(control, value) {
+  control.value = value;
+  control.emit(control.tagName === 'SELECT' ? 'change' : 'input');
+}
+async function openRegister(d) {
+  click(button(d.root, 'All classes'));
+  click(d.root.querySelector('[data-session-id="37"]'));
+  await settle();
+  assert.ok(d.root.querySelector('.teacher-editor-fields'), d.notices.join(' '));
+}
+const rosterRows = root => root.querySelector('[aria-label="Student attendance marks"]').querySelector('tbody').rows;
+const rowMarks = root => rosterRows(root).map(row => row.dataset.mark);
+const activeRoll = root => rosterRows(root).find(row => row.dataset.activeRow)?.cells[0].textContent;
+function choose(row, label) { click(button(row, label)); }
+
+test('a failed queue still allows a pending correction to open its register', async t => {
+  const d = await desk(t, { routes: {
+    'GET /api/sessions': () => { throw new Error('Sessions unavailable'); },
+    'GET /api/corrections': () => [{ id: 5, sessionId: 37, studentId: 1, state: 'pending', studentName: 'Bea',
+      rollNumber: '10', date: register.date, period: 1, createdAt: register.date, subject: 'Logic', reason: 'Please review.' }],
+  } });
+  assert.match(d.root.querySelector('[role="alert"]').textContent, /Sessions unavailable/);
+  const tabs = d.root.querySelector('nav').children;
+  assert.deepEqual(tabs.map(node => node.textContent), ['Register queue', 'My classes', 'Correction inbox1']);
+  click(tabs[2]);
+  assert.deepEqual(tabs.map(node => d.root.querySelector('[id="' + node.getAttribute('aria-controls') + '"]').hidden), [true, true, false]);
+  const inbox = d.root.querySelector('.correction-inbox');
+  assert.match(inbox.textContent, /Please review/);
+  click(button(inbox, 'Open register'));
+  await settle();
+  assert.deepEqual(rowMarks(d.root), ['unmarked', 'unmarked', 'unmarked']);
+});
+
+test('a failed corrections feed leaves attendance editable and draft saving available', async t => {
+  const d = await desk(t, { routes: { 'GET /api/corrections': () => { throw new Error('Inbox unavailable'); } } });
+  assert.match(d.root.querySelector('.correction-inbox').textContent, /Inbox unavailable/);
+  await openRegister(d);
+  choose(rosterRows(d.root)[0], 'P');
+  click(button(d.root, 'Save draft'));
+  await settle();
+  assert.deepEqual(d.puts().map(({ url, body }) => [url, body.publish, body.marks]), [[d.path, false, [mark(1, 'present')]]]);
+});
+
+test('My classes lazily loads the report, labels its table, and opens the chosen matrix period', async t => {
+  const assignment = { subject: 'Logic', sectionName: 'Section A', assignmentId: 6 };
+  const d = await desk(t, { routes: {
+    'GET /api/teacher/classes': () => ({ classes: [assignment] }),
+    'GET /api/teacher/classes/6': () => ({ assignment, students: [{ studentId: 1, rollNumber: '10', name: 'Bea' }],
+      sessions: [{ id: 73, date: '2020-01-08', period: 3 }, register] }),
+    'GET /api/sessions/73': () => ({ ...structuredClone(register), id: 73, subject: 'Earlier period' }),
+  } });
+  assert.ok(!d.calls.some(call => call.url.startsWith('/api/teacher/classes')));
+  click(button(d.root, 'My classes'));
+  await settle();
+  const classes = d.root.querySelector('.teacher-classes');
+  assert.equal(classes.hidden, false);
+  assert.equal(classes.querySelector('td').dataset.label, 'Students');
+  click(button(classes, 'Open'));
+  await settle();
+  assert.match(classes.textContent, /Bea/);
+  click(button(classes, 'Semester register'));
+  click(button(classes, '2020-01-08 · P3'));
+  await settle();
+  assert.equal(d.root.querySelector('.teacher-editor-heading').querySelector('h2').textContent, 'Earlier period');
+  assert.equal(d.calls.at(-1).url, '/api/sessions/73');
+  click(button(d.root, 'Back to sessions'));
+  await settle();
+  assert.equal(d.root.querySelector('.teacher-classes').hidden, false);
+});
+
+test('one-tap P/A/E, Clear and counted bulk present update only eligible rows', async t => {
+  const d = await desk(t, { detail: { ...structuredClone(register), review: [3] } });
+  await openRegister(d);
+  const [row] = rosterRows(d.root);
+  for (const [label, status] of [['P', 'present'], ['A', 'absent'], ['E', 'excused'], ['Clear', 'unmarked']]) {
+    choose(row, label);
+    assert.equal(row.dataset.mark, status);
+    assert.deepEqual(row.querySelectorAll('.teacher-mark').filter(b => b.getAttribute('aria-pressed') === 'true')
+      .map(b => b.textContent), [label]);
+  }
+  choose(row, 'A');
+  click(button(d.root, 'Mark 1 remaining students present'));
+  assert.deepEqual(rowMarks(d.root), ['absent', 'present', 'unmarked']);
+  assert.equal(button(d.root, 'Mark 0 remaining students present').disabled, true);
+  assert.equal(button(d.root, 'Publish attendance').disabled, true);
+});
+
+test('rapid roll preview leaves marks intact, then applies and undoes all changes together', async t => {
+  const d = await desk(t, { detail: { ...structuredClone(register), marks: [mark(1, 'excused'), mark(3, 'absent')], review: [2] } });
+  await openRegister(d);
+  const rapid = d.root.querySelector('.teacher-rapid-entry');
+  change(rapid.querySelector('textarea'), '10, 2 21\n10 missing');
+  const preview = rapid.querySelector('.teacher-rapid-preview').textContent;
+  for (const expected of ['Excused → Absent', 'Replaces excused', 'Flagged', 'Unchanged', 'Duplicate rolls ignored: 10', 'Unknown rolls ignored: missing']) {
+    assert.ok(preview.includes(expected), expected);
+  }
+  assert.deepEqual(rowMarks(d.root), ['excused', 'unmarked', 'absent']);
+  click(button(rapid, 'Apply 2 changes'));
+  assert.deepEqual(rowMarks(d.root), ['absent', 'absent', 'absent']);
+  assert.equal(button(d.root, 'Publish attendance').disabled, false);
+  click(button(d.root, 'Undo'));
+  assert.deepEqual(rowMarks(d.root), ['excused', 'unmarked', 'absent']);
+  assert.ok(button(d.root, '1 flagged row — Review next'));
+  assert.equal(button(d.root, 'Undo').disabled, true);
+});
+
+test('all sort modes reorder displayed rows while preserving scanner order', async t => {
+  const detail = { ...structuredClone(register), marks: [mark(1, 'absent'), mark(2, 'present'), mark(3, 'excused')] };
+  Object.freeze(detail.roster);
+  const d = await desk(t, { detail });
+  await openRegister(d);
+  const sort = d.root.querySelector('.teacher-roster-filters').querySelectorAll('select').at(-1);
+  for (const [mode, expected] of [['roll', ['2', '10', '21']], ['name', ['21', '10', '2']],
+    ['status', ['10', '21', '2']], ['original', ['10', '2', '21']]]) {
+    change(sort, mode);
+    assert.deepEqual(rosterRows(d.root).map(row => row.cells[0].textContent), expected);
+    assert.deepEqual(detail.roster.map(s => s.rollNumber), ['10', '2', '21']);
+  }
+});
+
+test('status sort stays in effect when a displayed mark changes', async t => {
+  const d = await desk(t, { detail: { ...structuredClone(register), marks: [mark(1, 'absent'), mark(2, 'present'), mark(3, 'excused')] } });
+  await openRegister(d);
+  change(d.root.querySelector('.teacher-roster-filters').querySelectorAll('select').at(-1), 'status');
+  choose(rosterRows(d.root).at(-1), 'Clear');
+  assert.deepEqual(rowMarks(d.root), ['unmarked', 'absent', 'excused']);
+});
+
+test('keyboard marking advances the active row, arrows navigate, and typing bypasses all register shortcuts', async t => {
+  const d = await desk(t);
+  await openRegister(d);
+  const key = (value, props) => d.document.activeElement.emit('keydown', { key: value, ...props }).defaultPrevented;
+  assert.equal(activeRoll(d.root), '10');
+  assert.ok(key('P'));
+  assert.equal(activeRoll(d.root), '2');
+  assert.ok(key('a'));
+  assert.equal(activeRoll(d.root), '21');
+  assert.ok(key('e'));
+  assert.deepEqual(rowMarks(d.root), ['present', 'absent', 'excused']);
+  assert.ok(key('ArrowUp'));
+  assert.equal(activeRoll(d.root), '2');
+  assert.ok(key('Backspace'));
+  assert.deepEqual(rowMarks(d.root), ['present', 'unmarked', 'excused']);
+  assert.ok(key('z', { ctrlKey: true }));
+  assert.ok(key('ArrowDown'));
+  assert.equal(activeRoll(d.root), '21');
+
+  const search = d.root.querySelector('.teacher-roster-filters').querySelector('input');
+  for (const input of [search, d.root.querySelector('.teacher-rapid-entry').querySelector('textarea')]) {
+    input.focus();
+    for (const value of ['P', 'A', 'E', 'ArrowUp', 'ArrowDown', 'Backspace', 'z', 's']) {
+      assert.equal(key(value, { ctrlKey: ['z', 's'].includes(value) }), false, value + ' while typing');
+    }
+    assert.equal(d.document.activeElement, input);
+    assert.equal(activeRoll(d.root), '21');
+    assert.deepEqual(rowMarks(d.root), ['present', 'absent', 'excused']);
+  }
+  assert.deepEqual(d.puts(), []);
+  button(rosterRows(d.root)[2], 'E').focus();
+  assert.ok(key('s', { ctrlKey: true }));
+  await settle();
+  assert.deepEqual(d.puts().map(c => c.body.marks), [[mark(1, 'present'), mark(2, 'absent'), mark(3, 'excused')]]);
+});
+
+function publishedRegister() {
+  const marks = [mark(1, 'present'), mark(2, 'present'), mark(3, 'present')];
+  return { ...structuredClone(register), state: 'published', marks,
+    history: [{ action: 'publish', marks: structuredClone(marks), createdAt: register.date, version: 3 }] };
+}
+
+test('correction blockers focus the right student or reason, and publishing sends notes and the reviewed diff', async t => {
+  const detail = { ...publishedRegister(), state: 'in_review', marks: [mark(1, 'present'), mark(3, 'excused')], review: [1] };
+  const d = await desk(t, { detail });
+  await openRegister(d);
+  const blockers = d.root.querySelector('.teacher-blockers');
+  const publish = button(d.root, 'Publish correction');
+  const [bea, zoe] = rosterRows(d.root);
+  assert.equal(publish.disabled, true);
+  click(button(blockers, '1 student unmarked — Show'));
+  assert.equal(activeRoll(d.root), '2');
+  assert.ok(zoe.contains(d.document.activeElement));
+  choose(zoe, 'A');
+  click(button(blockers, '1 flagged row — Review next'));
+  assert.ok(bea.contains(d.document.activeElement));
+  click(button(bea, 'Confirm mark'));
+  click(button(blockers, 'Enter a correction reason'));
+  const reason = d.document.activeElement;
+  assert.equal(reason.tagName, 'TEXTAREA');
+  change(reason, '  Rechecked paper register  ');
+  const summary = d.root.querySelector('.teacher-exceptions');
+  assert.match(summary.textContent, /1 present · 1 absent · 1 excused/);
+  assert.deepEqual(summary.querySelector('.teacher-diff').children.map(li => li.textContent),
+    ['2 · Zoe · Present → Absent', '21 · Ada · Present → Excused']);
+  click(button(summary, '2'));
+  assert.ok(zoe.contains(d.document.activeElement));
+  change(zoe.querySelector('select'), 'verify');
+  change(zoe.querySelector('textarea'), 'See signed staff register');
+  click(publish);
+  await settle();
+  assert.equal(d.puts().length, 1);
+  const [{ body, url }] = d.puts();
+  assert.equal(url, d.path);
+  assert.equal(body.publish, true);
+  assert.equal(body.version, 3);
+  assert.deepEqual(body.review, []);
+  assert.equal(body.reason, 'Rechecked paper register');
+  assert.deepEqual(body.annotations, { 2: { flag: 'verify', note: 'See signed staff register' } });
+  assert.deepEqual(body.marks.toSorted((a, b) => a.studentId - b.studentId), [mark(1, 'present'), mark(2, 'absent'), mark(3, 'excused')]);
+  assert.equal(d.root.querySelector('.teacher-completion').hidden, false);
+});
+
+for (const action of ['restore and save', 'discard']) {
+  test('IndexedDB recovery offers device edits on reopen: ' + action, async t => {
+    const d = await desk(t);
+    const local = { baseVersion: 2, marks: [mark(1, 'absent')], review: [1], annotations: { 1: { flag: 'late', note: 'Bus delay' } } };
+    assert.ok(await saveLocalDraft(teacher.id, 37, local));
+    await openRegister(d);
+    const recovery = d.root.querySelector('.teacher-recovery');
+    assert.equal(recovery.hidden, false);
+    assert.match(recovery.textContent, /version has changed/i);
+    assert.equal(button(d.root, 'Save draft').disabled, true);
+    if (action === 'discard') {
+      click(button(recovery, 'Discard'));
+      assert.deepEqual(rowMarks(d.root), ['unmarked', 'unmarked', 'unmarked']);
+      assert.deepEqual(d.puts(), []);
+    } else {
+      click(button(recovery, 'Restore local edits'));
+      assert.deepEqual(rowMarks(d.root), ['absent', 'unmarked', 'unmarked']);
+      t.mock.timers.tick(6000);
+      await settle();
+      assert.deepEqual(d.puts(), [], 'a version mismatch requires manual review');
+      click(button(d.root, 'Save draft'));
+      await settle();
+      assert.deepEqual(d.puts()[0].body, { version: 3, publish: false, marks: local.marks, review: local.review, annotations: local.annotations });
+    }
+    assert.equal(recovery.hidden, true);
+    await settle();
+    assert.equal(await loadLocalDraft(teacher.id, 37), null);
+    click(button(d.root, 'Back to sessions'));
+    await settle();
+    await openRegister(d);
+    assert.equal(d.root.querySelector('.teacher-recovery').hidden, true);
+  });
+}
+
+for (const published of [false, true]) {
+  test('debounced edits ' + (published ? 'to published attendance stay on this device' : 'save the latest draft once'), async t => {
+    const d = await desk(t, { detail: published ? publishedRegister() : structuredClone(register) });
+    await openRegister(d);
+    const [row] = rosterRows(d.root);
+    choose(row, 'A');
+    t.mock.timers.tick(300);
+    choose(row, 'E');
+    t.mock.timers.tick(3900);
+    await settle();
+    assert.deepEqual(d.puts(), []);
+    const local = await loadLocalDraft(teacher.id, 37);
+    assert.equal(local.marks.find(m => m.studentId === 1).status, 'excused');
+    t.mock.timers.tick(10000);
+    await settle();
+    if (published) assert.deepEqual(d.puts(), []);
+    else {
+      assert.equal(d.puts().length, 1);
+      assert.deepEqual(d.puts()[0].body.marks, [mark(1, 'excused')]);
+      assert.equal(d.puts()[0].body.publish, false);
+      assert.equal(await loadLocalDraft(teacher.id, 37), null);
+    }
+  });
+}
+
+test('an older recovered draft still requires explicit saving after a second reload', async t => {
+  const d = await desk(t);
+  await saveLocalDraft(teacher.id, 37, { baseVersion: 2, marks: [mark(1, 'absent')], review: [], annotations: {} });
+  await openRegister(d);
+  click(button(d.root, 'Restore local edits'));
+  t.mock.timers.tick(6000);
+  await settle();
+  assert.deepEqual(d.puts(), []);
+  await d.reload();
+  await openRegister(d);
+  click(button(d.root, 'Restore local edits'));
+  t.mock.timers.tick(6000);
+  await settle();
+  assert.deepEqual(d.puts().map(c => c.body), [], 'reload must preserve the requirement for manual review');
+});
+
+test('a cancellation detected during conflict comparison locks the register and stops later writes', async t => {
+  let cancelled = false;
+  const d = await desk(t, { routes: {
+    'GET /api/sessions/37': () => ({ ...structuredClone(register), state: cancelled ? 'cancelled' : 'in_review' }),
+    'PUT /api/sessions/37': () => { throw Object.assign(new Error('Register changed'), { status: 409 }); },
+  } });
+  await openRegister(d);
+  choose(rosterRows(d.root)[0], 'A');
+  cancelled = true;
+  click(button(d.root, 'Save draft'));
+  await settle();
+  click(button(d.root, 'Compare saved changes'));
+  await settle();
+  assert.match(d.root.textContent, /class was cancelled/);
+  assert.ok(d.root.querySelector('fieldset').disabled);
+  assert.ok(button(d.root, 'Save draft').disabled);
+  assert.equal(rosterRows(d.root)[0].dataset.mark, 'absent');
+  t.mock.timers.tick(10000);
+  await settle();
+  assert.equal(d.puts().length, 1);
+});
+
+test('an expired portal retains the register, rejects a different teacher, and resumes saving after same-account login', async t => {
+  let authenticated = false;
+  const routes = {
+    'PUT /api/sessions/37': body => {
+      if (!authenticated) throw Object.assign(new Error('Session expired'), { status: 401 });
+      return { ...structuredClone(register), ...body, version: 4 };
+    },
+    'POST /api/login': () => { authenticated = true; return teacher; },
+  };
+  const d = await desk(t, { portal: true, routes });
+  await openRegister(d);
+  choose(rosterRows(d.root)[0], 'A');
+  click(button(d.root, 'Save draft'));
+  await settle();
+  const workspace = d.nodes.get('workspace'), login = d.nodes.get('login-form');
+  assert.equal(workspace.hidden, true);
+  assert.match(d.nodes.get('login-notice').textContent, /same teacher account/);
+  t.mock.timers.tick(10000);
+  await settle();
+  assert.equal(d.puts().length, 1);
+  login.elements.username.value = 'different-teacher';
+  login.emit('submit');
+  await settle();
+  assert.equal(workspace.hidden, true);
+  assert.ok(!d.calls.some(c => c.url === '/api/login'));
+  login.elements.username.value = teacher.username;
+  login.emit('submit');
+  await settle();
+  assert.equal(workspace.hidden, false);
+  assert.deepEqual(rowMarks(d.root), ['absent', 'unmarked', 'unmarked']);
+  click(button(d.root, 'Retry'));
+  await settle();
+  assert.equal(d.puts().length, 2);
+  assert.deepEqual(d.puts()[1].body, d.puts()[0].body);
+  assert.equal(d.root.querySelector('.teacher-save-status').textContent, 'Draft saved');
 });

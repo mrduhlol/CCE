@@ -15,6 +15,10 @@ const assets = new Map([
   ['/scan.mjs', ['scan.mjs', 'text/javascript; charset=utf-8']],
   ['/admin.mjs', ['admin.mjs', 'text/javascript; charset=utf-8']],
   ['/teacher.mjs', ['teacher.mjs', 'text/javascript; charset=utf-8']],
+  ['/teacher-register.mjs', ['teacher-register.mjs', 'text/javascript; charset=utf-8']],
+  ['/teacher-draft.mjs', ['teacher-draft.mjs', 'text/javascript; charset=utf-8']],
+  ['/teacher-classes.mjs', ['teacher-classes.mjs', 'text/javascript; charset=utf-8']],
+  ['/teacher-inbox.mjs', ['teacher-inbox.mjs', 'text/javascript; charset=utf-8']],
   ['/student.mjs', ['student.mjs', 'text/javascript; charset=utf-8']],
   ['/student-chart.mjs', ['student-chart.mjs', 'text/javascript; charset=utf-8']],
   ['/student-demo.mjs', ['student-demo.mjs', 'text/javascript; charset=utf-8']],
@@ -148,7 +152,7 @@ export function createApp({ database = ':memory:', seedDemo = true, demoPassword
            (req.headers.origin && req.headers.origin !== `http://${host}`))) {
         fail(403, 'Use this app to submit the request.');
       }
-      const path = new URL(req.url, `http://${host}`).pathname;
+      const { pathname: path, searchParams } = new URL(req.url, `http://${host}`);
       const method = req.method;
       if (method === 'GET' && assets.has(path)) {
         const [file, type] = assets.get(path);
@@ -214,6 +218,25 @@ export function createApp({ database = ':memory:', seedDemo = true, demoPassword
         user = auth.current(req);
         requireRole(user, 'student');
         return json(res, attendance.requestCorrection(user, body), 201);
+      }
+      const teacherClass = path.match(/^\/api\/teacher\/classes(?:\/(\d+))?$/);
+      if (method === 'GET' && teacherClass) {
+        requireRole(user, 'admin', 'teacher');
+        const range = { from: searchParams.get('from') ?? undefined, to: searchParams.get('to') ?? undefined };
+        return json(res, teacherClass[1]
+          ? attendance.teacherClassReport(user, Number(teacherClass[1]), range)
+          : attendance.teacherClasses(user, range));
+      }
+      if (method === 'PUT' && (path === '/api/teacher/followups' || path === '/api/corrections/batch')) {
+        const followUp = path === '/api/teacher/followups';
+        const roles = followUp ? ['teacher'] : ['admin', 'teacher'];
+        requireRole(user, ...roles);
+        const body = await readJson(req, 16 * 1024);
+        user = auth.current(req);
+        requireRole(user, ...roles);
+        return json(res, followUp
+          ? attendance.setTeacherFollowUp(user, body)
+          : attendance.decideCorrectionBatch(user, body));
       }
       const correction = path.match(/^\/api\/corrections\/(\d+)$/);
       if (method === 'PUT' && correction) {

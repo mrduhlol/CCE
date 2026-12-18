@@ -120,6 +120,8 @@ async function show(user, { focus = false, destination = null } = {}) {
   const role = user && roles[user.role];
   landing.hidden = Boolean(role);
   header.hidden = !role;
+  document.getElementById('account-username').textContent = role ? user.username : '';
+  document.getElementById('account-role').textContent = role ? role.name : '';
   workspace.hidden = !role;
   logout.hidden = !role;
   document.body.dataset.portal = role ? user.role : 'landing';
