@@ -1041,6 +1041,7 @@ export function createAttendance(db) {
       if (user?.role !== 'teacher' || user.id == null) fail(403, 'Teacher access is required.');
       const key = String(user.id);
       const { messageId, all = false } = input ?? {};
+      if (typeof all !== 'boolean') fail(400, 'The all option must be a boolean.');
       return write(() => {
         if (all) {
           db.prepare(`

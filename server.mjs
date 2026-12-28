@@ -262,15 +262,17 @@ export function createApp({ database = ':memory:', seedDemo = true, seedStaffTea
         const body = await readJson(req, 16 * 1024);
         user = auth.current(req);
         requireRole(user, 'admin');
-        const recipientId = body?.recipientId === null || body?.recipientId === undefined || body?.recipientId === '' || body?.recipientId === 'all'
-          ? null : Number(body.recipientId);
+        const recipientId = body.recipientId === 'all' ? null : body.recipientId;
         let recipientName = 'All teachers';
         if (recipientId !== null) {
-          const teacher = auth.listAccounts('teacher').find(account => account.id === recipientId);
+          if (!Number.isSafeInteger(recipientId) && !(typeof recipientId === 'string' && /^\d+$/.test(recipientId))) {
+            fail(400, 'Choose a teacher or explicitly select all teachers.');
+          }
+          const teacher = auth.listAccounts('teacher').find(account => account.id === Number(recipientId));
           if (!teacher) fail(400, 'Choose a teacher account.');
           recipientName = teacher.username;
         }
-        return json(res, attendance.sendMail(user, { ...body, recipientId, recipientName }), 201);
+        return json(res, attendance.sendMail(user, { ...body, recipientId: recipientId === null ? null : Number(recipientId), recipientName }), 201);
       }
       if (method === 'PUT' && path === '/api/mail/read') {
         requireRole(user, 'teacher');

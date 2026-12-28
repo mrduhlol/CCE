@@ -306,6 +306,9 @@ function* sheetRows(buffer, strings) {
         if (next <= column) fail('XLSX cells are out of column order.');
         column = next;
         type = attributes.t;
+        if (type === 'e' || type === 'b') {
+          fail(`XLSX cell ${attributes.r || 'in column ' + (column + 1)} contains an error or Boolean value. Use text or a number.`);
+        }
         current = '';
       }
       if (close) {

@@ -58,11 +58,12 @@ function attendanceGuidance({ needed, atRisk }, cutoff) {
 export function attendanceRequirement(record, college) {
   const minimum = attendanceStanding(record, minimumAttendance);
   const target = attendanceStanding(record, college);
-  const guidance = minimum.below ? attendanceGuidance(minimum, minimumAttendance) : attendanceGuidance(target, college);
+  const guidance = minimum.below || college < minimumAttendance
+    ? attendanceGuidance(minimum, minimumAttendance) : attendanceGuidance(target, college);
   if (!record.held) return { label: 'No counted classes', state: 'neutral', priority: 0, guidance };
   if (minimum.below) return { label: 'Below minimum', state: 'cancelled', priority: 3, guidance };
   if (target.below) return { label: 'Below college requirement', state: 'in_review', priority: 2, guidance };
-  if (target.atRisk) return { label: 'Meets college requirement', state: 'in_review', priority: 1, guidance };
+  if (target.atRisk || minimum.atRisk) return { label: 'Meets college requirement', state: 'in_review', priority: 1, guidance };
   return { label: 'Meets college requirement', state: 'published', priority: 0, guidance };
 }
 

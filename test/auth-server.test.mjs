@@ -97,7 +97,7 @@ test('account creation and concurrent logins complete through their HTTP endpoin
   assert.equal(created.status, 201);
   assert.equal(me.status, 200);
   assert.equal(me.data.role, 'admin');
-  assert.deepEqual(created.data, { id: created.data.id, username: 'new-teacher', role: 'teacher', studentId: null });
+  assert.deepEqual(created.data, { id: created.data.id, username: 'new-teacher', role: 'teacher', studentId: null, avatar: null });
 
   const [first, second, rejected] = await Promise.all([
     login('new-teacher', { password: newPassword, teacherPortal: true }),

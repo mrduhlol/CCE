@@ -60,6 +60,15 @@ function parts(overrides = {}) {
 }
 const xlsx = (entries, options) => parseRoster(zip(entries, options), 'xlsx');
 
+test('Excel errors and Booleans cannot become roll numbers or names', () => {
+  for (const ref of ['A3', 'B3']) {
+    for (const [type, value] of [['e', '#REF!'], ['b', '1']]) {
+      const invalid = sheet.replace(new RegExp(`<c r="${ref}".*?</c>`), `<c r="${ref}" t="${type}"><v>${value}</v></c>`);
+      assert.throws(() => xlsx(parts({ 'xl/worksheets/sheet1.xml': invalid })), new RegExp(ref));
+    }
+  }
+});
+
 test('XLSX reads shared, inline, numeric and Excel escaped values, with data descriptors', () => {
   for (const descriptor of [false, true]) assert.deepEqual(xlsx(parts(), { descriptor }), [
     { rollNumber: '001', name: 'Alice Smith' }, { rollNumber: '42', name: 'Bob Jones' },

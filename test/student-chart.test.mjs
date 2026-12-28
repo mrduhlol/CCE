@@ -30,6 +30,12 @@ test('the trend groups the same subject and date and counts only effective prese
   assert.equal(trend.dates.has(dayNumber('2026-01-07')), false);
 });
 
+test('a lower college cutoff still warns about falling below the minimum', () => {
+  const result = attendanceRequirement({ attended: 3, held: 4 }, 60);
+  assert.equal(result.priority, 1);
+  assert.match(result.guidance, /below 75%/);
+});
+
 test('student standing distinguishes the minimum from the college requirement', () => {
   const standing = attended => attendanceRequirement({ attended, held: 100 }, 85);
   assert.equal(standing(74).label, 'Below minimum');

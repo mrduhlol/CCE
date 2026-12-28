@@ -99,7 +99,8 @@ export function mountMailbox({ user, toggle, badge, panel, h, api, notify, signa
     const children = [heading];
 
     if (isAdmin) {
-      const recipient = h('select', { name: 'recipientId', 'aria-label': 'Recipient teacher' },
+      const recipient = h('select', { name: 'recipientId', required: true, 'aria-label': 'Recipient teacher' },
+        h('option', { value: '', disabled: true, selected: true }, 'Choose a recipient'),
         h('option', { value: 'all' }, 'All teachers'),
         ...(data.teachers ?? []).map(teacher => h('option', { value: String(teacher.id) }, teacher.username)));
       const subject = h('input', {

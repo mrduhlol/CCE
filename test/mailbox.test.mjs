@@ -59,6 +59,13 @@ test('mailbox module is served and admin-to-teacher notifications track delivery
     assert.ok(adminInitial.teachers.some(t => t.username === 'teacher'));
     assert.ok(adminInitial.teachers.some(t => t.username === 'teacher2'));
     const teacher1 = adminInitial.teachers.find(t => t.username === 'teacher');
+    for (const recipientId of [undefined, '', [teacher1.id], true]) {
+      const rejected = await request('/api/mail', {
+        method: 'POST', cookie: adminCookie,
+        body: { recipientId, subject: 'Private', body: 'For one teacher only' },
+      });
+      assert.equal(rejected.status, 400);
+    }
 
     // Admin sends a direct notice to teacher1 and a broadcast to all teachers
     const directRes = await request('/api/mail', {
@@ -105,6 +112,10 @@ test('mailbox module is served and admin-to-teacher notifications track delivery
     })).status, 404);
 
     // teacher1 marks direct message read, then marks all read
+    const invalidRead = await request('/api/mail/read', {
+      method: 'PUT', cookie: teacherCookie, body: { all: 'false' },
+    });
+    assert.equal(invalidRead.status, 400);
     const readOne = await (await request('/api/mail/read', {
       method: 'PUT',
       cookie: teacherCookie,

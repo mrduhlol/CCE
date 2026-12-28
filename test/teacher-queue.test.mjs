@@ -215,6 +215,10 @@ async function desk(t, { detail = structuredClone(register), routes = {}, portal
   header.setAttribute('class', 'site-header');
   add('strong', 'account-username', header);
   add('small', 'account-role', header);
+  add('img', 'account-avatar', header);
+  const mailbox = add('button', 'mailbox-toggle', header);
+  add('span', 'mailbox-badge', mailbox);
+  add('section', 'mailbox-panel');
   add('button', 'logout', header);
   const landing = add('section', 'landing');
   const login = add('form', 'login-form', landing);
@@ -248,6 +252,7 @@ async function desk(t, { detail = structuredClone(register), routes = {}, portal
     calls.push({ url, method, body: structuredClone(body) });
     if (Object.hasOwn(routes, method + ' ' + url)) return routes[method + ' ' + url](body);
     if (url === '/api/me') return teacher;
+    if (url === '/api/mail') return { messages: [], unreadCount: 0 };
     if (url === '/api/sessions') return [{ ...detail }];
     if (url === '/api/corrections') return [];
     if (url === path && method === 'GET') return detail;
