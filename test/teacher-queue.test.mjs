@@ -515,6 +515,30 @@ test('correction blockers focus the right student or reason, and publishing send
   assert.equal(d.root.querySelector('.teacher-completion').hidden, false);
 });
 
+test('restored current-version marks wait for manual review before autosave resumes', async t => {
+  const d = await desk(t);
+  const local = { baseVersion: register.version, marks: [mark(1, 'absent')], review: [], annotations: {} };
+  assert.ok(await saveLocalDraft(teacher.id, 37, local));
+  await openRegister(d);
+  click(button(d.root, 'Restore local edits'));
+  t.mock.timers.tick(6000);
+  await settle();
+  assert.equal(d.puts().length, 0);
+  assert.deepEqual((await loadLocalDraft(teacher.id, 37)).marks, local.marks);
+  choose(rosterRows(d.root)[0], 'P');
+  t.mock.timers.tick(6000);
+  await settle();
+  assert.equal(d.puts().length, 0);
+  click(button(d.root, 'Save draft'));
+  await settle();
+  assert.deepEqual(d.puts()[0].body.marks, [mark(1, 'present')]);
+  choose(rosterRows(d.root)[0], 'A');
+  t.mock.timers.tick(6000);
+  await settle();
+  assert.equal(d.puts().length, 2);
+  assert.equal(d.puts()[1].body.publish, false);
+});
+
 for (const action of ['restore and save', 'discard']) {
   test('IndexedDB recovery offers device edits on reopen: ' + action, async t => {
     const d = await desk(t);

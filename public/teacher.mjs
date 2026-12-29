@@ -657,6 +657,7 @@ export async function render({ root, api, h, notify, signal, user }) {
             flags = new Map(local.review.map(id => [id, { message: reviewMessage }]));
             annotations = local.annotations ?? {};
             localDraftBaseVersion = local.baseVersion;
+            manualReview = true;
             recovering = false;
             recovery.hidden = true;
             for (const id of rows.keys()) updateRow(id);
