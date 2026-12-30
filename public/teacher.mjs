@@ -427,6 +427,7 @@ export async function render({ root, api, h, notify, signal, user }) {
     let ordered = session.roster;
     let localTimer, serverTimer;
     let localDraftBaseVersion = session.version;
+    let deviceDraft;
     let editVersion = 0;
     let localSaved = false;
     let failed = false;
@@ -610,7 +611,11 @@ export async function render({ root, api, h, notify, signal, user }) {
 
     function clearDeviceDraft() {
       localSaved = false;
-      deviceWrites = deviceWrites.then(() => clearLocalDraft(accountId, session.id));
+      deviceWrites = deviceWrites.then(async () => {
+        if (!deviceDraft) return;
+        await clearLocalDraft(accountId, session.id, deviceDraft);
+        deviceDraft = undefined;
+      });
     }
 
     function scheduleDraft() {
@@ -619,8 +624,10 @@ export async function render({ root, api, h, notify, signal, user }) {
       if (!dirty()) { clearDeviceDraft(); return; }
       const sequence = editVersion;
       localTimer = setTimeout(() => {
-        const data = { baseVersion: localDraftBaseVersion, ...payload() };
+        const { marks, review, annotations } = payload();
+        const data = { baseVersion: localDraftBaseVersion, marks, review, annotations, savedAt: Date.now() };
         deviceWrites = deviceWrites.then(() => saveLocalDraft(accountId, session.id, data)).then(saved => {
+          if (saved) deviceDraft = data;
           if (current() && sequence === editVersion && saved) {
             localSaved = true;
             showSync();
@@ -644,6 +651,7 @@ export async function render({ root, api, h, notify, signal, user }) {
         local.review.every(id => rows.has(id)) && Object.entries(local.annotations ?? {}).every(([id, value]) =>
           rows.has(Number(id)) && Object.hasOwn(annotationFlags, value?.flag ?? '') &&
           typeof value?.note === 'string' && value.note.length <= 300);
+      if (valid) deviceDraft = local;
       if (valid && !matchesRegister(local)) {
         recovering = true;
         const older = local.baseVersion !== session.version;

@@ -573,6 +573,21 @@ for (const action of ['restore and save', 'discard']) {
   });
 }
 
+test('discarding a recovery preview preserves a draft written by another tab', async t => {
+  const d = await desk(t);
+  const local = { baseVersion: 3, marks: [mark(1, 'absent')], review: [], annotations: {}, savedAt: Date.now() };
+  await saveLocalDraft(teacher.id, 37, local);
+  await openRegister(d);
+  const recovery = d.root.querySelector('.teacher-recovery');
+  assert.equal(recovery.hidden, false);
+  const otherTab = { ...local, marks: [mark(2, 'excused')] };
+  await saveLocalDraft(teacher.id, 37, otherTab);
+  click(button(recovery, 'Discard'));
+  await settle();
+  assert.deepEqual(await loadLocalDraft(teacher.id, 37), otherTab);
+  assert.deepEqual(d.puts(), []);
+});
+
 test('stale recovery shows which saved attendance the device draft would replace', async t => {
   const d = await desk(t, { detail: { ...structuredClone(register), marks: [mark(2, 'present')], review: [2],
     annotations: { 2: { flag: 'verify', note: 'Checked against paper register' } } } });

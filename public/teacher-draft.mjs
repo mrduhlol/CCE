@@ -51,6 +51,10 @@ function isExpired(savedAt, maxAgeMs, now) {
   return !Number.isFinite(savedAt) || now - savedAt >= maxAgeMs;
 }
 
+function draftSnapshot({ baseVersion, marks, review, annotations, savedAt }) {
+  return { baseVersion, marks, review, annotations, savedAt };
+}
+
 export function saveLocalDraft(accountId, sessionId, payload) {
   return withDraftStore(false, (store, setResult) => {
     const { baseVersion, marks, review, annotations, savedAt = Date.now() } = payload;
@@ -67,19 +71,28 @@ export function loadLocalDraft(accountId, sessionId, { maxAgeMs = defaultMaxAgeM
     request.onsuccess = () => {
       if (!request.result) return;
 
-      const { baseVersion, marks, review, annotations, savedAt } = request.result;
-      if (isExpired(savedAt, maxAgeMs, now)) {
+      if (isExpired(request.result.savedAt, maxAgeMs, now)) {
         store.delete(key);
         return;
       }
-      setResult({ baseVersion, marks, review, annotations, savedAt });
+      setResult(draftSnapshot(request.result));
     };
   });
 }
 
-export function clearLocalDraft(accountId, sessionId) {
+export function clearLocalDraft(accountId, sessionId, expected) {
   return withDraftStore(undefined, store => {
-    store.delete(draftKey(accountId, sessionId));
+    const key = draftKey(accountId, sessionId);
+    if (expected === undefined) {
+      store.delete(key);
+      return;
+    }
+    const request = store.get(key);
+    request.onsuccess = () => {
+      if (request.result && JSON.stringify(draftSnapshot(request.result)) === JSON.stringify(expected)) {
+        store.delete(key);
+      }
+    };
   });
 }
 
