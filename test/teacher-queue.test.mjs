@@ -196,7 +196,7 @@ const register = {
 };
 const mark = (studentId, status) => ({ studentId, status });
 
-async function desk(t, { detail = structuredClone(register), routes = {}, portal = false } = {}) {
+async function desk(t, { detail = structuredClone(register), routes = {}, portal = false, now = Date.now() } = {}) {
   const document = new EventTarget();
   document.createElement = tag => new Element(tag, document);
   document.body = document.createElement('body');
@@ -244,7 +244,7 @@ async function desk(t, { detail = structuredClone(register), routes = {}, portal
   installGlobal(t, 'location', { pathname: portal ? '/' : '/fixture' });
   const preferences = new Map();
   installGlobal(t, 'localStorage', { getItem: key => preferences.get(key), setItem: (key, value) => preferences.set(key, value) });
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now });
 
   const calls = [];
   const path = '/api/sessions/' + detail.id;
@@ -318,6 +318,23 @@ const rosterRows = root => root.querySelector('[aria-label="Student attendance m
 const rowMarks = root => rosterRows(root).map(row => row.dataset.mark);
 const activeRoll = root => rosterRows(root).find(row => row.dataset.activeRow)?.cells[0].textContent;
 function choose(row, label) { click(button(row, label)); }
+
+test('queue refresh follows local midnight and preserves a dated search', async t => {
+  const d = await desk(t, { detail: { ...register, date: '2026-12-31' }, now: new Date(2026, 11, 30, 23, 59) });
+  const search = d.root.querySelector('input[type="search"]');
+  assert.match(d.root.querySelector('.teacher-brief').textContent, /Next scheduled class/);
+  change(search, '2026-12-30');
+  t.mock.timers.tick(60000);
+  click(button(d.root, 'Needs attendance'));
+  assert.equal(search.value, '2026-12-30');
+  assert.match(d.root.querySelector('.teacher-today').textContent, /Logic/);
+  assert.equal(d.root.querySelector('.teacher-today').hidden, false);
+  assert.equal(d.root.querySelector('.teacher-queue-rows').textContent, '');
+  change(search, '');
+  assert.match(d.root.querySelector('.teacher-queue-rows').textContent, /Today/);
+  assert.doesNotMatch(d.root.querySelector('.teacher-brief').textContent, /Next scheduled class/);
+  assert.deepEqual(d.puts(), []);
+});
 
 test('a failed queue still allows a pending correction to open its register', async t => {
   const d = await desk(t, { routes: {

@@ -168,7 +168,6 @@ export async function render({ root, api, h, notify, signal, user }) {
   const button = (label, action, attrs = {}) =>
     h('button', { type: 'button', ...attrs, onclick: action }, label);
   const report = (error, fallback) => notify(error.message || fallback, 'error');
-  const today = todayKey();
   const filters = { queue: 'due', search: '', section: '', subject: '', state: '' };
   let activePane = 'queue';
   const inboxFilters = {};
@@ -347,14 +346,6 @@ export async function render({ root, api, h, notify, signal, user }) {
         }, attrs);
         return control;
       }
-      const todaySessions = teacherSessionQueue(sessions, today, { queue: 'all' })
-        .filter(item => item.date === today);
-      const labels = { published: '✓', in_review: 'Draft', awaiting_upload: 'Pending', cancelled: 'Cancelled' };
-      const periods = h('section', { className: 'teacher-today', hidden: !todaySessions.length },
-        h('h2', {}, 'Today'), h('div', { className: 'teacher-periods' }, todaySessions.map(item =>
-          openButton(item, [h('span', {}, `Period ${item.period}`),
-            h('span', { className: 'badge', 'data-state': item.state, 'aria-label': states[item.state] }, labels[item.state]),
-            h('strong', {}, item.subject), h('small', {}, item.sectionName)]))));
       const cards = new Map(sessions.map(session => [session.id, h('article', { className: 'teacher-session' },
           h('div', { className: 'teacher-session-copy' },
             h('h3', {}, session.subject),
@@ -367,18 +358,35 @@ export async function render({ root, api, h, notify, signal, user }) {
         )]));
       const tabs = new Map(Object.entries(queues).map(([key, [label]]) => [key,
         button(label, () => { filters.queue = key; refresh(); })]));
-      const due = teacherSessionQueue(sessions, today);
-      const next = due.find(session => session.date === today && session.state === 'in_review') ?? due[0] ??
-        teacherSessionQueue(sessions, today, { queue: 'upcoming' })[0];
-      const brief = h('div', { className: 'teacher-brief' }, h('div', {},
-        h('h2', {}, next ? (next.date > today ? 'Next scheduled class' : next.state === 'in_review' ? 'Continue taking attendance' : 'Class to mark') :
-          'Attendance queue is clear'),
-        next ? h('p', {}, next.subject, ' · ', sessionCaption(next)) :
-          h('p', {}, 'New classes will appear when they’re scheduled.')),
-      next && openButton(next, next.date > today ? 'View upcoming register' :
-        next.state === 'in_review' ? 'Continue draft' : 'Take attendance', { className: 'primary' }));
+      const summary = h('div', { className: 'teacher-sessions' });
+      let displayedDate;
+      function refreshSummary(today) {
+        if (displayedDate === today) return;
+        displayedDate = today;
+        const todaySessions = teacherSessionQueue(sessions, today, { queue: 'all' })
+          .filter(item => item.date === today);
+        const labels = { published: '✓', in_review: 'Draft', awaiting_upload: 'Pending', cancelled: 'Cancelled' };
+        const periods = h('section', { className: 'teacher-today', hidden: !todaySessions.length },
+          h('h2', {}, 'Today'), h('div', { className: 'teacher-periods' }, todaySessions.map(item =>
+            openButton(item, [h('span', {}, `Period ${item.period}`),
+              h('span', { className: 'badge', 'data-state': item.state, 'aria-label': states[item.state] }, labels[item.state]),
+              h('strong', {}, item.subject), h('small', {}, item.sectionName)]))));
+        const due = teacherSessionQueue(sessions, today);
+        const next = due.find(session => session.date === today && session.state === 'in_review') ?? due[0] ??
+          teacherSessionQueue(sessions, today, { queue: 'upcoming' })[0];
+        const brief = h('div', { className: 'teacher-brief' }, h('div', {},
+          h('h2', {}, next ? (next.date > today ? 'Next scheduled class' : next.state === 'in_review' ? 'Continue taking attendance' : 'Class to mark') :
+            'Attendance queue is clear'),
+          next ? h('p', {}, next.subject, ' · ', sessionCaption(next)) :
+            h('p', {}, 'New classes will appear when they’re scheduled.')),
+        next && openButton(next, next.date > today ? 'View upcoming register' :
+          next.state === 'in_review' ? 'Continue draft' : 'Take attendance', { className: 'primary' }));
+        summary.replaceChildren(periods, brief);
+      }
       const empty = h('p', { className: 'empty-state', hidden: true }, 'No classes match these filters.');
       function refresh() {
+        const today = todayKey();
+        refreshSummary(today);
         const visible = teacherSessionQueue(sessions, today, filters);
         const groups = new Map();
         for (const session of visible) {
@@ -394,7 +402,7 @@ export async function render({ root, api, h, notify, signal, user }) {
         clear.hidden = !filters.search && !filters.section && !filters.subject && !filters.state;
         count.textContent = `${visible.length} ${visible.length === 1 ? 'class' : 'classes'}`;
       }
-      list.replaceChildren(periods, brief, h('div', { className: 'teacher-register-panel' },
+      list.replaceChildren(summary, h('div', { className: 'teacher-register-panel' },
         h('h2', {}, 'Class registers'), h('div', { className: 'teacher-queue-tabs', role: 'group', 'aria-label': 'Class queues' }, [...tabs.values()]),
         h('div', { className: 'teacher-filters filters' },
           h('label', {}, 'Search classes', search), h('label', {}, 'Section', section),
@@ -1176,7 +1184,7 @@ export async function render({ root, api, h, notify, signal, user }) {
 
     function showCompletion() {
       const summary = buildExceptionSummary(session.roster, session.marks);
-      const next = teacherSessionQueue(sessions, today).find(item => item.id !== session.id);
+      const next = teacherSessionQueue(sessions, todayKey()).find(item => item.id !== session.id);
       const period = sessions.filter(item => item.sectionId === session.sectionId && item.date === session.date &&
         item.state !== 'cancelled' && byPeriod(item, session) > 0).sort(byPeriod)[0];
       async function openNext(item) {
