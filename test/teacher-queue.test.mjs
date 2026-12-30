@@ -573,6 +573,19 @@ for (const action of ['restore and save', 'discard']) {
   });
 }
 
+test('stale recovery shows which saved attendance the device draft would replace', async t => {
+  const d = await desk(t, { detail: { ...structuredClone(register), marks: [mark(2, 'present')], review: [2],
+    annotations: { 2: { flag: 'verify', note: 'Checked against paper register' } } } });
+  await saveLocalDraft(teacher.id, 37, { baseVersion: 2, marks: [mark(1, 'absent')], review: [], annotations: {} });
+  await openRegister(d);
+  const recovery = d.root.querySelector('.teacher-recovery');
+  assert.match(recovery.textContent, /Present.*Unmarked/);
+  assert.match(recovery.textContent, /Review flag removed/);
+  assert.match(recovery.textContent, /Checked against paper register/);
+  assert.deepEqual(rowMarks(d.root), ['unmarked', 'present', 'unmarked']);
+  assert.deepEqual(d.puts(), []);
+});
+
 for (const published of [false, true]) {
   test('debounced edits ' + (published ? 'to published attendance stay on this device' : 'save the latest draft once'), async t => {
     const d = await desk(t, { detail: published ? publishedRegister() : structuredClone(register) });

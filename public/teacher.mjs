@@ -648,8 +648,9 @@ export async function render({ root, api, h, notify, signal, user }) {
         recovering = true;
         const older = local.baseVersion !== session.version;
         recovery.replaceChildren(h('strong', {}, 'Recovered unsaved edits from this device'),
-          h('p', {}, older ? 'The register version has changed. Review the restored marks before saving.' :
+          h('p', {}, older ? 'The register version has changed. Review the differences below before restoring. Saving the restored draft will apply these differences to the saved register.' :
             'Restore marks, review flags and staff notes, or keep the saved register.'),
+          older ? recoveryDifferences(local) : null,
           button('Restore local edits', () => {
             if (locked()) return;
             snapshot();
@@ -675,6 +676,29 @@ export async function render({ root, api, h, notify, signal, user }) {
         recovery.hidden = false;
       } else if (editVersion) scheduleDraft();
       updateProgress();
+    }
+
+    function recoveryDifferences(local) {
+      const markChanges = new Map(diffPublicationMarks(session.roster, session.marks, local.marks)
+        .map(change => [change.rollNumber, change]));
+      const savedReview = new Set(session.review);
+      const localReview = new Set(local.review);
+      const describeNote = note => [note?.flag && annotationFlags[note.flag], note?.note].filter(Boolean).join(' · ') || 'No staff note';
+      const differences = [];
+      for (const { id, rollNumber, name } of session.roster) {
+        const changes = [];
+        const mark = markChanges.get(rollNumber);
+        if (mark) changes.push(`${markLabels[mark.from ?? '']} → ${markLabels[mark.to ?? '']}`);
+        if (savedReview.has(id) !== localReview.has(id)) {
+          changes.push(localReview.has(id) ? 'Review flag added' : 'Review flag removed');
+        }
+        const savedNote = session.annotations?.[id];
+        const localNote = local.annotations?.[id];
+        if (!sameNote(savedNote, localNote)) changes.push(`Staff note: ${describeNote(savedNote)} → ${describeNote(localNote)}`);
+        if (changes.length) differences.push(h('li', {}, `${rollNumber} · ${name} · ${changes.join('; ')}`));
+      }
+      return h('div', {}, h('strong', {}, 'Saved register → device draft'),
+        h('ul', { className: 'teacher-diff' }, differences));
     }
 
     function showSync() {
