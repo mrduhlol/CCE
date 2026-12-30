@@ -717,3 +717,30 @@ test('an expired portal retains the register, rejects a different teacher, and r
   assert.deepEqual(d.puts()[1].body, d.puts()[0].body);
   assert.equal(d.root.querySelector('.teacher-save-status').textContent, 'Draft saved');
 });
+
+test('failed manual save focuses Retry and successful retry restores focus to Save draft', async t => {
+  let failSave = true;
+  const routes = {
+    'PUT /api/sessions/37': body => {
+      if (failSave) throw Object.assign(new Error('Service unavailable'), { status: 503 });
+      return { ...structuredClone(register), ...body, version: 4 };
+    },
+  };
+  const d = await desk(t, { routes });
+  await openRegister(d);
+  choose(rosterRows(d.root)[0], 'P');
+  const draft = button(d.root, 'Save draft');
+  draft.focus();
+  click(draft);
+  await settle();
+  const retry = button(d.root, 'Retry');
+  assert.equal(retry.hidden, false);
+  assert.equal(d.document.activeElement === retry, true);
+
+  failSave = false;
+  click(retry);
+  await settle();
+  assert.equal(retry.hidden, true);
+  assert.equal(d.document.activeElement === draft, true);
+  assert.equal(d.root.querySelector('.teacher-save-status').textContent, 'Draft saved');
+});

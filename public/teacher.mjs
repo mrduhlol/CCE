@@ -1139,8 +1139,10 @@ export async function render({ root, api, h, notify, signal, user }) {
         updateProgress();
         if (stale) compare.focus();
         else if (publishing && !failed) completion.focus();
-        else if (automatic && document.activeElement === document.body && fieldset.contains(focused)) {
-          focused.focus({ preventScroll: true });
+        else if (!automatic && failed && !retry.hidden && !fieldset.closest('[hidden]')) retry.focus();
+        else if ((document.activeElement === document.body || document.activeElement === retry) && fieldset.contains(focused)) {
+          const target = !focused.hidden && !focused.disabled ? focused : !automatic ? draft : null;
+          target?.focus({ preventScroll: true });
         }
       }
     }
