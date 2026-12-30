@@ -744,3 +744,45 @@ test('failed manual save focuses Retry and successful retry restores focus to Sa
   assert.equal(d.document.activeElement === draft, true);
   assert.equal(d.root.querySelector('.teacher-save-status').textContent, 'Draft saved');
 });
+
+test('marking and correction reason typing reuse tally nodes and avoid redundant summary rebuilds', async t => {
+  const published = {
+    ...structuredClone(register),
+    state: 'published',
+    marks: register.roster.map(({ id }) => ({ studentId: id, status: 'present' })),
+    history: [{
+      id: 1, action: 'publish', version: 3, actorId: 2, actorUsername: 'teacher',
+      createdAt: '2026-04-06T09:00:00Z',
+      marks: register.roster.map(({ id }) => ({ studentId: id, status: 'present' })),
+    }],
+  };
+  const d = await desk(t, { routes: { 'GET /api/sessions/37': () => structuredClone(published) } });
+  await openRegister(d);
+  const tally = d.root.querySelector('.teacher-mark-tally');
+  const tallyCell = mark => tally.querySelector(`[data-mark="${mark}"]`).querySelector('dd');
+  const presentCell = tallyCell('present');
+  const absentCell = tallyCell('absent');
+  assert.equal(presentCell.textContent, '3');
+  assert.equal(absentCell.textContent, '0');
+
+  choose(rosterRows(d.root)[0], 'A');
+  assert.equal(tallyCell('present') === presentCell, true);
+  assert.equal(tallyCell('absent') === absentCell, true);
+  assert.equal(presentCell.textContent, '2');
+  assert.equal(absentCell.textContent, '1');
+
+  const publish = button(d.root, 'Publish correction');
+  assert.equal(publish.disabled, true);
+  const reason = d.root.querySelector('textarea[maxlength="1000"]');
+  reason.value = 'L';
+  reason.emit('input');
+  assert.equal(publish.disabled, false);
+  const exceptions = d.root.querySelector('.teacher-exceptions');
+  const summaryNode = exceptions.children[0];
+  for (const text of ['La', 'Lat', 'Late', 'Late arrival']) {
+    reason.value = text;
+    reason.emit('input');
+  }
+  assert.equal(exceptions.children[0] === summaryNode, true);
+  assert.equal(tallyCell('present') === presentCell, true);
+});

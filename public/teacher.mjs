@@ -452,7 +452,10 @@ export async function render({ root, api, h, notify, signal, user }) {
     const state = h('p', { className: 'badge' }, states[session.state]);
     const progress = h('p', { role: 'status' });
     const meter = h('progress', { max: Math.max(1, session.roster.length), 'aria-label': 'Roster marked' });
-    const tally = h('dl', { className: 'teacher-mark-tally' });
+    const tallyCounts = new Map(['present', 'absent', 'excused', 'unmarked', 'review'].map(key => [key, h('dd', {}, 0)]));
+    const tallyCaptions = { ...markLabels, unmarked: 'Unmarked', review: 'To review' };
+    const tally = h('dl', { className: 'teacher-mark-tally' },
+      ...[...tallyCounts].map(([key, value]) => h('div', { 'data-mark': key }, h('dt', {}, tallyCaptions[key]), value)));
     const saveStatus = h('p', { className: 'teacher-save-status', role: 'status' });
     const tbody = h('tbody');
     const history = h('section', { className: 'panel teacher-history' });
@@ -525,6 +528,12 @@ export async function render({ root, api, h, notify, signal, user }) {
       h('p', {}, 'Ctrl or ⌘ + Z undo · Ctrl or ⌘ + S save draft'));
 
     function previewRapid() {
+      if (!rapidInput.value.trim()) {
+        if (rapidPreview.childNodes.length) rapidPreview.replaceChildren();
+        applyRapid.textContent = 'Apply 0 changes';
+        applyRapid.disabled = true;
+        return [];
+      }
       const { matched, duplicates, unknown } = parseRapidRolls(rapidInput.value, session.roster, marks, flags, rapidTarget.value);
       const changes = matched.filter(item => item.warning !== 'unchanged');
       const warnings = { flagged: 'Flagged — clears review', excused: 'Replaces excused', unchanged: 'Unchanged' };
@@ -826,17 +835,20 @@ export async function render({ root, api, h, notify, signal, user }) {
       meter.value = marks.size;
       const counts = { present: 0, absent: 0, excused: 0, unmarked: remaining, review: flags.size };
       for (const mark of marks.values()) counts[mark]++;
-      const captions = { ...markLabels, unmarked: 'Unmarked', review: 'To review' };
-      tally.replaceChildren(...Object.entries(counts).map(([key, value]) => h('div', { 'data-mark': key },
-        h('dt', {}, captions[key]), h('dd', {}, value))));
+      for (const [key, value] of Object.entries(counts)) {
+        const cell = tallyCounts.get(key);
+        const text = String(value);
+        if (cell.textContent !== text) cell.textContent = text;
+      }
       if (sort.value === 'status') orderRows(true);
       else filterRoster();
       if (dirty() || saving) window.addEventListener('beforeunload', beforeUnload, { signal });
       else window.removeEventListener('beforeunload', beforeUnload);
       showSync();
       draft.disabled = locked() || stale || recovering || checking;
+      hasReason = Boolean(reason.value.trim());
       publish.disabled = draft.disabled || remaining > 0 || !session.roster.length || flags.size > 0 ||
-        (hasPublication() && !reason.value.trim());
+        (hasPublication() && !hasReason);
       const available = unmarked().length;
       markUnmarked.textContent = `Mark ${available} remaining students present`;
       markUnmarked.disabled = locked() || !available;
@@ -1218,7 +1230,20 @@ export async function render({ root, api, h, notify, signal, user }) {
 
     for (const student of session.roster) addRow(student);
     orderRows();
-    reason.addEventListener('input', updateProgress);
+    let hasReason = Boolean(reason.value.trim());
+    reason.addEventListener('input', () => {
+      const nextHasReason = Boolean(reason.value.trim());
+      if (dirty() || saving) window.addEventListener('beforeunload', beforeUnload, { signal });
+      else window.removeEventListener('beforeunload', beforeUnload);
+      showSync();
+      const remaining = session.roster.length - marks.size;
+      publish.disabled = draft.disabled || remaining > 0 || !session.roster.length || flags.size > 0 ||
+        (hasPublication() && !nextHasReason);
+      if (nextHasReason !== hasReason) {
+        hasReason = nextHasReason;
+        showExceptions();
+      }
+    });
 
     function showScan() {
       const includeInstructions = h('input', { type: 'checkbox' });
