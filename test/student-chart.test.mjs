@@ -45,15 +45,21 @@ test('student standing distinguishes the minimum from the college requirement', 
   assert.equal(standing(85).label, 'Meets college requirement');
   assert.equal(standing(85).guidance, 'One more missed class would put you below 85%.');
   assert.equal(standing(86).label, 'Meets college requirement');
+  assert.equal(standing(86).guidance, 'You can miss 1 class and stay at or above 85%.');
 });
 
-test('recovery gives the minimum number of consecutive classes needed at the configured cutoff', () => {
-  assert.deepEqual(attendanceStanding({ attended: 27, held: 32 }, 85), { below: true, needed: 2, atRisk: false });
-  assert.deepEqual(attendanceStanding({ attended: 16, held: 19 }, 85), { below: true, needed: 1, atRisk: false });
-  assert.deepEqual(attendanceStanding({ attended: 17, held: 20 }, 85), { below: false, needed: 0, atRisk: true });
-  assert.equal(attendanceStanding({ attended: 17, held: 19 }, 85).atRisk, false);
-  assert.deepEqual(attendanceStanding({ attended: 19, held: 20 }, 100), { below: true, needed: Infinity, atRisk: false });
-  assert.deepEqual(attendanceStanding({ attended: 0, held: 0 }, 85), { below: false, needed: 0, atRisk: false });
+test('recovery and miss allowance handle exact boundaries, rounding, zero and impossible cutoffs', () => {
+  assert.deepEqual(attendanceStanding({ attended: 27, held: 32 }, 85), { below: true, needed: 2, atRisk: false, canMiss: 0 });
+  assert.deepEqual(attendanceStanding({ attended: 16, held: 19 }, 85), { below: true, needed: 1, atRisk: false, canMiss: 0 });
+  assert.deepEqual(attendanceStanding({ attended: 17, held: 20 }, 85), { below: false, needed: 0, atRisk: true, canMiss: 0 });
+  assert.deepEqual(attendanceStanding({ attended: 17, held: 19 }, 85), { below: false, needed: 0, atRisk: false, canMiss: 1 });
+  assert.deepEqual(attendanceStanding({ attended: 90, held: 100 }, 75), { below: false, needed: 0, atRisk: false, canMiss: 20 });
+  assert.deepEqual(attendanceStanding({ attended: 20, held: 20 }, 100), { below: false, needed: 0, atRisk: true, canMiss: 0 });
+  assert.deepEqual(attendanceStanding({ attended: 19, held: 20 }, 100), { below: true, needed: Infinity, atRisk: false, canMiss: 0 });
+  assert.deepEqual(attendanceStanding({ attended: 0, held: 0 }, 85), { below: false, needed: 0, atRisk: false, canMiss: 0 });
+  assert.deepEqual(attendanceStanding({ attended: 10, held: 10 }, 0), { below: false, needed: 0, atRisk: false, canMiss: Infinity });
+  assert.equal(attendanceRequirement({ attended: 90, held: 100 }, 60).guidance, 'You can miss 20 classes and stay at or above 75%.');
+  assert.equal(attendanceRequirement({ attended: 0, held: 0 }, 85).guidance, '');
 });
 
 test('semester choices include the current semester and recorded earlier semesters only', () => {

@@ -632,6 +632,7 @@ details form { margin-block: .6rem .9rem; }
 .student-subject-heading > strong { font-size: 1.35rem; }
 .student-subject-status { flex-wrap: wrap; font-size: .8rem; margin-block-start: .25rem; }
 .student-recovery { color: var(--warn); font-size: .86rem; margin-block-start: .42rem; }
+.student-recovery[data-state="published"] { color: var(--muted); }
 .student-published { margin-block-start: .4rem; font-size: .76rem; }
 .student-chart-empty { padding-block: .55rem; font-size: .85rem; }
 .student-counts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .6rem; }

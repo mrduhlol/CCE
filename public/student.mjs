@@ -133,7 +133,7 @@ function subjectDetails({ h, subject, timeline, semester, required, holidays, re
       h('dl', { className: 'student-detail-totals', 'aria-label': 'Subject attendance totals' },
         Object.entries(counts).map(([status, count]) => h('div', { 'data-status': status },
           h('dt', {}, status === 'pending' ? 'Pending' : statuses[status]), h('dd', {}, count)))),
-      guidance && h('p', { className: 'student-recovery' }, guidance)),
+      guidance && h('p', { className: 'student-recovery', 'data-state': state }, guidance)),
     h('div', { className: 'student-subject-detail-body' },
       h('section', { className: 'student-subject-calendar', 'aria-labelledby': 'subject-calendar-month' },
         h('div', { className: 'student-calendar-heading' },

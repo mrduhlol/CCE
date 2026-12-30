@@ -43,16 +43,24 @@ export function attendanceSemesters(history, current) {
 export function attendanceStanding({ attended, held }, cutoff) {
   const deficit = cutoff * held - 100 * attended;
   const below = held > 0 && deficit > 1e-9;
-  if (!below) return { below, needed: 0, atRisk: held > 0 && cutoff * (held + 1) - 100 * attended > 1e-9 };
-  if (cutoff === 100) return { below, needed: Infinity, atRisk: false };
+  if (!below) {
+    const atRisk = held > 0 && cutoff * (held + 1) - 100 * attended > 1e-9;
+    const canMiss = !held || atRisk ? 0 : cutoff <= 0 ? Infinity : Math.max(0, Math.floor((100 * attended - cutoff * held + 1e-9) / cutoff));
+    return { below, needed: 0, atRisk, canMiss };
+  }
+  if (cutoff === 100) return { below, needed: Infinity, atRisk: false, canMiss: 0 };
   const needed = Math.max(1, Math.ceil((deficit - 1e-9) / (100 - cutoff)));
-  return { below, needed, atRisk: false };
+  return { below, needed, atRisk: false, canMiss: 0 };
 }
 
-function attendanceGuidance({ needed, atRisk }, cutoff) {
+function attendanceGuidance({ needed, atRisk, canMiss }, cutoff) {
   if (needed === Infinity) return 'Even perfect attendance from now on stays below 100%.';
   if (needed) return `Attend the next ${needed} ${needed === 1 ? 'class' : 'classes'} to reach ${cutoff}%.`;
-  return atRisk ? `One more missed class would put you below ${cutoff}%.` : '';
+  if (atRisk) return `One more missed class would put you below ${cutoff}%.`;
+  if (canMiss && Number.isFinite(canMiss)) {
+    return `You can miss ${canMiss} ${canMiss === 1 ? 'class' : 'classes'} and stay at or above ${cutoff}%.`;
+  }
+  return '';
 }
 
 export function attendanceRequirement(record, college) {
@@ -307,7 +315,7 @@ export function studentCharts({ h, timeline, cutoff, semesterStart, current, onM
       h('div', { className: 'student-subject-status' },
         h('span', { className: 'badge', 'data-state': state }, status),
         h('span', { className: 'muted' }, `${subject.attended} of ${subject.held} attended`)),
-      guidance && h('p', { className: 'student-recovery' }, guidance),
+      guidance && h('p', { className: 'student-recovery', 'data-state': state }, guidance),
       h('p', { className: 'student-published muted' }, subject.publishedAt === null ? 'No attendance published yet.' :
         `Last published ${publicationDate.format(subject.publishedAt)}`)));
   }
