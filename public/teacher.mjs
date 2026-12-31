@@ -991,17 +991,23 @@ export async function render({ root, api, h, notify, signal, user }) {
       for (const entry of session.history) {
         const when = new Date(entry.createdAt);
         const title = entry.action === 'cancel' ? 'Cancelled' : 'Published';
-        const summary = new Map(entry.marks.map(({ studentId, status }) => [studentId, status]));
+        const snapshot = h('details', {}, h('summary', {}, 'Full snapshot'));
+        snapshot.addEventListener('toggle', function renderSnapshot() {
+          if (!snapshot.open) return;
+          snapshot.removeEventListener('toggle', renderSnapshot);
+          const summary = new Map(entry.marks.map(({ studentId, status }) => [studentId, status]));
+          snapshot.append(h('ul', {}, session.roster.map(student => {
+            const annotation = entry.annotations?.[student.id];
+            return h('li', {}, [student.rollNumber, student.name, markLabels[summary.get(student.id) ?? ''],
+              annotation?.flag && annotationFlags[annotation.flag], annotation?.note].filter(Boolean).join(' · '));
+          })));
+        });
         entries.push(h('details', {},
           h('summary', {}, `${title} · ${when.toLocaleString()}`),
           h('p', {}, `Version ${entry.version} · ${entry.actorUsername || 'Account ' + entry.actorId}`),
           entry.reason ? h('p', {}, entry.reason) : null,
           previous && entry.action === 'publish' ? diffList(previous.marks, entry.marks) : null,
-          h('details', {}, h('summary', {}, 'Full snapshot'), h('ul', {}, session.roster.map(student => {
-            const annotation = entry.annotations?.[student.id];
-            return h('li', {}, [student.rollNumber, student.name, markLabels[summary.get(student.id) ?? ''],
-              annotation?.flag && annotationFlags[annotation.flag], annotation?.note].filter(Boolean).join(' · '));
-          })))));
+          snapshot));
         if (entry.action === 'publish') previous = entry;
       }
       history.append(...entries.reverse());

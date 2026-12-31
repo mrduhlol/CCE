@@ -514,6 +514,27 @@ function publishedRegister() {
     history: [{ action: 'publish', marks: structuredClone(marks), createdAt: register.date, version: 3 }] };
 }
 
+test('collapsed publication snapshots defer rendering large historical rosters', async t => {
+  const roster = Array.from({ length: 120 }, (_, i) => ({ id: i + 1, rollNumber: String(i + 1), name: 'Synthetic ' + (i + 1) }));
+  const marks = roster.map(({ id }) => mark(id, 'present'));
+  const history = Array.from({ length: 10 }, (_, i) => ({
+    action: 'publish', marks, createdAt: register.date, version: i + 1,
+    annotations: { 1: { flag: 'verify', note: 'Snapshot ' + (i + 1) } },
+  }));
+  const d = await desk(t, { detail: { ...publishedRegister(), roster, marks, history, version: 10 } });
+  await openRegister(d);
+  const panel = d.root.querySelector('.teacher-history');
+  assert.equal(panel.querySelectorAll('li').length, 0);
+  const snapshot = panel.querySelectorAll('details')[1];
+  snapshot.open = true;
+  snapshot.emit('toggle');
+  const rows = snapshot.querySelectorAll('li');
+  assert.equal(rows.length, 120);
+  assert.match(rows[0].textContent, /Synthetic 1.*Present.*Snapshot 10/);
+  snapshot.emit('toggle');
+  assert.equal(snapshot.querySelector('li'), rows[0]);
+});
+
 test('correction blockers focus the right student or reason, and publishing sends notes and the reviewed diff', async t => {
   const detail = { ...publishedRegister(), state: 'in_review', marks: [mark(1, 'present'), mark(3, 'excused')], review: [1] };
   const d = await desk(t, { detail });
