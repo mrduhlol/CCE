@@ -555,6 +555,88 @@ test('correction blockers focus the right student or reason, and publishing send
   assert.equal(d.root.querySelector('.teacher-completion').hidden, false);
 });
 
+test('completion navigation honors the latest next-class choice even when an earlier request resolves first', async t => {
+  const nextClass = { ...register, id: 38, sectionId: 3, sectionName: 'Section B', subject: 'Next class', date: '2026-12-31' };
+  const nextPeriod = { ...register, id: 39, period: 2, subject: 'Next period' };
+  let resolveClass, resolvePeriod;
+  const pendingClass = new Promise(resolve => { resolveClass = resolve; });
+  const pendingPeriod = new Promise(resolve => { resolvePeriod = resolve; });
+  const d = await desk(t, { now: Date.parse('2026-12-31T12:00:00Z'), routes: {
+    'GET /api/sessions': () => structuredClone([register, nextClass, nextPeriod]),
+    'GET /api/sessions/38': () => pendingClass,
+    'GET /api/sessions/39': () => pendingPeriod,
+  } });
+  await openRegister(d);
+  choose(rosterRows(d.root)[0], 'P');
+  choose(rosterRows(d.root)[1], 'A');
+  choose(rosterRows(d.root)[2], 'E');
+  click(button(d.root, 'Publish attendance'));
+  await settle();
+  click(button(d.root, 'Open next class'));
+  click(button(d.root, 'Open next period for this section'));
+  resolveClass(nextClass);
+  await settle();
+  assert.equal(d.root.querySelector('.teacher-completion').hidden, false, 'a superseded request must not leave the published register');
+  resolvePeriod(nextPeriod);
+  await settle();
+  assert.match(d.root.querySelector('.teacher-editor-fields').parentNode.textContent, /Next period/);
+  choose(rosterRows(d.root)[0], 'P');
+  // The target is verified through the actual Save draft action, rather than heading text alone.
+  click(button(d.root, 'Save draft'));
+  await settle();
+  assert.deepEqual(d.puts().map(call => call.url), ['/api/sessions/37', '/api/sessions/39']);
+});
+
+test('editing the published register invalidates navigation pending from its completion view', async t => {
+  const next = { ...register, id: 38, subject: 'Next class', date: '2026-12-31' };
+  let resolveNext;
+  const pending = new Promise(resolve => { resolveNext = resolve; });
+  const d = await desk(t, { now: Date.parse('2026-12-31T12:00:00Z'), routes: {
+    'GET /api/sessions': () => structuredClone([register, next]),
+    'GET /api/sessions/38': () => pending,
+  } });
+  await openRegister(d);
+  for (const row of rosterRows(d.root)) choose(row, 'P');
+  click(button(d.root, 'Publish attendance'));
+  await settle();
+  click(button(d.root, 'Open next class'));
+  const row = rosterRows(d.root)[0];
+  choose(row, 'A');
+  let prompts = 0;
+  window.confirm = () => { prompts++; return true; };
+  resolveNext(next);
+  await settle();
+  assert.equal(prompts, 0, 'a completed stale navigation must not ask to discard newer edits');
+  assert.ok(d.root.querySelector('.teacher-editor-fields').contains(row));
+  click(button(d.root, 'Save draft'));
+  await settle();
+  assert.deepEqual(d.puts().map(call => call.url), ['/api/sessions/37', '/api/sessions/37']);
+  assert.equal(d.puts()[1].body.marks.find(mark => mark.studentId === 1).status, 'absent');
+});
+
+test('a stale completion-navigation error is not reported after a newer class opens', async t => {
+  const nextClass = { ...register, id: 38, sectionId: 3, sectionName: 'Section B', subject: 'Next class', date: '2026-12-31' };
+  const nextPeriod = { ...register, id: 39, period: 2, subject: 'Next period' };
+  let rejectClass;
+  const pending = new Promise((_, reject) => { rejectClass = reject; });
+  const d = await desk(t, { now: Date.parse('2026-12-31T12:00:00Z'), routes: {
+    'GET /api/sessions': () => structuredClone([register, nextClass, nextPeriod]),
+    'GET /api/sessions/38': () => pending,
+    'GET /api/sessions/39': () => structuredClone(nextPeriod),
+  } });
+  await openRegister(d);
+  for (const row of rosterRows(d.root)) choose(row, 'P');
+  click(button(d.root, 'Publish attendance'));
+  await settle();
+  click(button(d.root, 'Open next class'));
+  click(button(d.root, 'Open next period for this section'));
+  await settle();
+  rejectClass(new Error('Late next-class response failed'));
+  await settle();
+  assert.match(d.root.querySelector('.teacher-editor-fields').parentNode.textContent, /Next period/);
+  assert.ok(!d.notices.includes('Late next-class response failed'));
+});
+
 test('restored current-version marks wait for manual review before autosave resumes', async t => {
   const d = await desk(t);
   const local = { baseVersion: register.version, marks: [mark(1, 'absent')], review: [], annotations: {} };

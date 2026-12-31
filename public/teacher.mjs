@@ -436,6 +436,7 @@ export async function render({ root, api, h, notify, signal, user }) {
     let localDraftBaseVersion = session.version;
     let deviceDraft;
     let editVersion = 0;
+    let completionOpenVersion = 0;
     let localSaved = false;
     let failed = false;
     let recovering = false;
@@ -1201,14 +1202,20 @@ export async function render({ root, api, h, notify, signal, user }) {
       const period = sessions.filter(item => item.sectionId === session.sectionId && item.date === session.date &&
         item.state !== 'cancelled' && byPeriod(item, session) > 0).sort(byPeriod)[0];
       async function openNext(item) {
+        if (!current() || completion.hidden) return;
+        const request = ++completionOpenVersion;
+        const sequence = editVersion;
+        const selectedReason = reason.value;
+        const selected = () => current() && !completion.hidden &&
+          request === completionOpenVersion && sequence === editVersion && reason.value === selectedReason;
         try {
           const detail = await api(`/api/sessions/${item.id}`);
-          if (!current() || !mayLeave()) return;
+          if (!selected() || !mayLeave()) return;
           closeEditor();
           returnToSession = item.id;
           showEditor(detail);
         } catch (error) {
-          report(error, 'The session could not be opened.');
+          if (selected()) report(error, 'The session could not be opened.');
         }
       }
       completion.replaceChildren(h('strong', {}, `Attendance published · ${totals(summary)} · ${summary.percent == null ? '—' : summary.percent + '%'}`),
