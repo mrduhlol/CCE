@@ -319,6 +319,29 @@ const rowMarks = root => rosterRows(root).map(row => row.dataset.mark);
 const activeRoll = root => rosterRows(root).find(row => row.dataset.activeRow)?.cells[0].textContent;
 function choose(row, label) { click(button(row, label)); }
 
+test('a slower register response cannot replace the most recently selected class', async t => {
+  const first = { ...register, subject: 'First class' };
+  const second = { ...register, id: 38, subject: 'Second class', date: '2026-12-31' };
+  let resolveFirst;
+  const pendingFirst = new Promise(resolve => { resolveFirst = resolve; });
+  const d = await desk(t, { routes: {
+    'GET /api/sessions': () => [first, second],
+    'GET /api/sessions/37': () => pendingFirst,
+    'GET /api/sessions/38': () => second,
+  } });
+  click(button(d.root, 'All classes'));
+  click(d.root.querySelector('[data-session-id="37"]'));
+  click(d.root.querySelector('[data-session-id="38"]'));
+  await settle();
+  resolveFirst(first);
+  await settle();
+  assert.match(d.root.querySelector('.teacher-editor-fields').parentNode.textContent, /Second class/);
+  choose(rosterRows(d.root)[0], 'P');
+  click(button(d.root, 'Save draft'));
+  await settle();
+  assert.deepEqual(d.puts().map(call => call.url), ['/api/sessions/38']);
+});
+
 test('queue refresh follows local midnight and preserves a dated search', async t => {
   const d = await desk(t, { detail: { ...register, date: '2026-12-31' }, now: new Date(2026, 11, 30, 23, 59) });
   const search = d.root.querySelector('input[type="search"]');

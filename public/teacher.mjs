@@ -254,24 +254,23 @@ export async function render({ root, api, h, notify, signal, user }) {
     const badge = h('span', { className: 'teacher-nav-count', 'aria-live': 'polite', hidden: true });
     const paneButtons = new Map();
     const panels = { queue: list, classes, corrections };
-    let opening = false;
+    let openVersion = 0;
     let classesLoaded = false;
     async function openSession(id) {
-      if (opening || list.parentNode !== view) return;
-      const origin = activePane;
-      opening = true;
+      if (list.parentNode !== view || signal?.aborted) return;
+      const version = ++openVersion;
+      const current = () => version === openVersion && list.parentNode === view && !signal?.aborted;
       try {
         const detail = await api(`/api/sessions/${encodeURIComponent(id)}`);
-        if (list.parentNode !== view || activePane !== origin || signal?.aborted) return;
+        if (!current()) return;
         returnToSession = id;
         showEditor(detail);
       } catch (error) {
-        report(error, 'The session could not be opened.');
-      } finally {
-        opening = false;
+        if (current()) report(error, 'The session could not be opened.');
       }
     }
     function switchPane(pane) {
+      if (pane !== activePane) openVersion++;
       activePane = pane;
       for (const [key, control] of paneButtons) {
         panels[key].hidden = key !== pane;
