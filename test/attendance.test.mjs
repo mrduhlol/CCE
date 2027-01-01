@@ -268,9 +268,20 @@ test('student requests and date-range excuses update only the intended published
   assert.equal((await request('/api/corrections', { method: 'POST', cookie: student, body })).status, 409);
   const decision = { decision: 'approved', reason: 'Confirmed against register.' };
   const route = `/api/corrections/${filed.data.id}`;
+  const beforeDecision = await request('/api/student', { cookie: student });
+  assert.equal(beforeDecision.data.history.find(item => item.sessionId === first.sessionId).status, 'absent');
   assert.equal((await request(route, { method: 'PUT', cookie: student, body: decision })).status, 403);
   assert.equal((await request(route, { method: 'PUT', cookie: teacher, body: decision })).status, 200);
   assert.equal((await request('/api/corrections', { cookie: student })).data[0].state, 'approved');
+  const snapshotPath = '/api/student/snapshot';
+  const snapshot = await request(snapshotPath, { cookie: student });
+  assert.equal(snapshot.status, 200);
+  assert.equal(snapshot.data.requests[0].state, 'approved');
+  assert.equal(snapshot.data.attendance.history.find(item => item.sessionId === first.sessionId).status, 'present');
+  assert.equal(snapshot.data.attendance.overall.attended, 1);
+  assert.ok(snapshot.data.tools.revisions.length);
+  for (const cookie of [teacher, admin]) assert.equal((await request(snapshotPath, { cookie })).status, 403);
+  assert.equal((await request(snapshotPath)).status, 401);
   const laterRequest = async sessionId => (await request('/api/corrections', {
     method: 'POST', cookie: student, body: { sessionId, reason: 'Check the paper.' },
   })).data.id;

@@ -223,22 +223,33 @@ export function createApp({ database = ':memory:', seedDemo = true, seedStaffTea
         auth.logout(req, res);
         return json(res, null);
       }
-      if (method === 'GET' && path === '/api/student') {
+      if (method === 'GET' && ['/api/student', '/api/student/tools', '/api/student/snapshot'].includes(path)) {
         requireRole(user, 'student');
-        return json(res, { ...attendance.studentAttendance(user.studentId), canViewDemo: demoStudent?.id === user.id, holidays });
-      }
-      if (method === 'GET' && path === '/api/student/tools') {
-        requireRole(user, 'student');
-        const tools = attendance.studentTools(user.studentId);
-        const contacts = tools.contacts.map(({ subject, username }) => {
-          const contact = username && Object.hasOwn(subjectContacts, username) ? subjectContacts[username] : null;
-          return {
-            subject,
-            teacher: typeof contact?.name === 'string' && contact.name.trim() || username,
-            channel: typeof contact?.channel === 'string' && contact.channel.trim() || 'Contact the college office.',
-          };
+        const studentAttendance = () => ({
+          ...attendance.studentAttendance(user.studentId), canViewDemo: demoStudent?.id === user.id, holidays,
         });
-        return json(res, { ...tools, contacts });
+        const studentTools = () => {
+          const tools = attendance.studentTools(user.studentId);
+          const contacts = tools.contacts.map(({ subject, username }) => {
+            const contact = username && Object.hasOwn(subjectContacts, username) ? subjectContacts[username] : null;
+            return {
+              subject,
+              teacher: typeof contact?.name === 'string' && contact.name.trim() || username,
+              channel: typeof contact?.channel === 'string' && contact.channel.trim() || 'Contact the college office.',
+            };
+          });
+          return { ...tools, contacts };
+        };
+        if (path === '/api/student') return json(res, studentAttendance());
+        if (path === '/api/student/tools') return json(res, studentTools());
+        db.exec('BEGIN');
+        let snapshot;
+        try {
+          snapshot = { attendance: studentAttendance(), tools: studentTools(), requests: attendance.correctionRequests(user) };
+        } finally {
+          db.exec('ROLLBACK');
+        }
+        return json(res, snapshot);
       }
       if (method === 'PUT' && (path === '/api/student/goal' || path === '/api/student/inbox')) {
         requireRole(user, 'student');

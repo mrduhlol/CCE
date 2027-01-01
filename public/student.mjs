@@ -337,7 +337,7 @@ function renderSemester({ h, api, data, tools, semester, today, current, request
 
 export async function render({ root, api, h, user, notify = () => {}, signal }) {
   try {
-    const [data, requests, tools] = await Promise.all([api('/api/student'), api('/api/corrections'), api('/api/student/tools')]);
+    const { attendance: data, requests, tools } = await api('/api/student/snapshot');
     if (signal?.aborted) return;
     let today = localToday();
     let current = semesterFor(today);
@@ -387,16 +387,21 @@ export async function render({ root, api, h, user, notify = () => {}, signal }) 
       const before = correctionVersion;
       try {
         if (today !== localToday()) refresh();
-        const [latest, corrections, attendance] = await Promise.all([
-          api('/api/student/tools'), api('/api/corrections'), refreshRecords ? api('/api/student') : null,
-        ]);
+        const { tools: latest, requests: corrections, attendance } = refreshRecords
+          ? await api('/api/student/snapshot')
+          : await Promise.all([api('/api/student/tools'), api('/api/corrections')])
+            .then(([tools, requests]) => ({ tools, requests }));
         if (signal?.aborted || showingSample) return;
+        if (attendance && (submitting.size || before !== correctionVersion)) {
+          notify('A correction request changed while refreshing. Refresh records again.', 'error');
+          return;
+        }
         if (!submitting.size && before === correctionVersion) requests.splice(0, requests.length, ...corrections);
         const { revisions, excuses, contacts, readThrough } = latest;
         Object.assign(tools, { revisions, excuses, contacts, readThrough });
         if (attendance) Object.assign(data, attendance);
         updateInbox();
-        if (attendance && !submitting.size && before === correctionVersion) {
+        if (attendance) {
           realTerms = attendanceSemesters([...data.history, ...tools.revisions], current);
           refresh(true);
           notify('Attendance records refreshed.');
