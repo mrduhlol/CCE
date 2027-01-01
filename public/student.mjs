@@ -376,22 +376,36 @@ export async function render({ root, api, h, user, notify = () => {}, signal }) 
       inbox.update(tools, requests, data.cutoff, inboxToday);
     }
 
-    async function syncInbox() {
+    async function syncInbox(refreshRecords = false) {
       if (syncing || showingSample || document.visibilityState !== 'visible') return;
+      if (refreshRecords && submitting.size) {
+        notify('Wait for your correction request to finish before refreshing.', 'error');
+        return;
+      }
       syncing = true;
+      refreshButton.disabled = true;
       const before = correctionVersion;
       try {
         if (today !== localToday()) refresh();
-        const [latest, corrections] = await Promise.all([api('/api/student/tools'), api('/api/corrections')]);
-        if (signal?.aborted) return;
+        const [latest, corrections, attendance] = await Promise.all([
+          api('/api/student/tools'), api('/api/corrections'), refreshRecords ? api('/api/student') : null,
+        ]);
+        if (signal?.aborted || showingSample) return;
         if (!submitting.size && before === correctionVersion) requests.splice(0, requests.length, ...corrections);
         const { revisions, excuses, contacts, readThrough } = latest;
         Object.assign(tools, { revisions, excuses, contacts, readThrough });
+        if (attendance) Object.assign(data, attendance);
         updateInbox();
+        if (attendance && !submitting.size && before === correctionVersion) {
+          realTerms = attendanceSemesters([...data.history, ...tools.revisions], current);
+          refresh(true);
+          notify('Attendance records refreshed.');
+        }
       } catch {
-        // A later check retries when the connection is available.
+        if (refreshRecords && !signal?.aborted) notify('Attendance records could not be refreshed. Try again.', 'error');
       } finally {
         syncing = false;
+        refreshButton.disabled = false;
       }
     }
 
@@ -413,8 +427,10 @@ export async function render({ root, api, h, user, notify = () => {}, signal }) 
       notify();
       refresh();
     } });
+    const refreshButton = h('button', { type: 'button', onclick: () => syncInbox(true) }, 'Refresh records');
     const demo = data.canViewDemo && h('button', { type: 'button', onclick: () => {
       showingSample = !showingSample;
+      refreshButton.hidden = showingSample;
       notify();
       refresh(true);
       if (!showingSample) syncInbox();
@@ -464,7 +480,7 @@ export async function render({ root, api, h, user, notify = () => {}, signal }) 
 
     const page = h('div', { className: 'student-dashboard' },
       h('div', { className: 'student-controls' }, h('div', { className: 'student-toolbar' },
-        h('label', { htmlFor: 'student-semester' }, 'Semester', selector),
+        h('label', { htmlFor: 'student-semester' }, 'Semester', selector), refreshButton,
         demo && h('div', { className: 'student-demo-controls' }, sampleNotice, demo)), inbox.panel), dashboard);
     refresh(true);
     root.replaceChildren(page);

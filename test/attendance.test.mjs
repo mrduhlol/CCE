@@ -388,6 +388,14 @@ test('corrections and approvals share one stored photo and expose only the last 
   detail = await read();
   assert.equal(detail.history.at(-1).action, 'cancel');
   assert.deepEqual(detail.history.map(entry => entry.photo), [null, null, null, registerPhoto, null]);
+  const historyPath = `/api/admin/sessions/${id}/history`;
+  const audit = await expectResponse(historyPath, { cookie: admin });
+  assert.deepEqual(audit, detail.history.toReversed().map(({ version, action, actorUsername, createdAt }) =>
+    ({ version, action, actorUsername, createdAt })));
+  await expectResponse(historyPath, { cookie: teacher }, 403);
+  await expectResponse(historyPath, { cookie: student }, 403);
+  await expectResponse(historyPath, {}, 401);
+  await expectResponse('/api/admin/sessions/999999/history', { cookie: admin }, 404);
 });
 
 function standalone(t, teacherId = 17) {

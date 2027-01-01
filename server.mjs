@@ -336,6 +336,8 @@ export function createApp({ database = ':memory:', seedDemo = true, seedStaffTea
       }
       if (path.startsWith('/api/admin/')) {
         requireRole(user, 'admin');
+        const history = path.match(/^\/api\/admin\/sessions\/(\d+)\/history$/);
+        if (method === 'GET' && history) return json(res, attendance.adminSessionHistory(user, Number(history[1])));
         if (method === 'GET' && path === '/api/admin/setup') {
           return json(res, { sections: attendance.sections(), assignments: attendance.assignments(),
             teachers: auth.listAccounts('teacher'), cutoff: attendance.getCutoff() });

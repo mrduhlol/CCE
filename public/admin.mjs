@@ -69,6 +69,33 @@ export async function render(context) {
     return api(path, { method, body });
   }
 
+  function classHistory(item) {
+    const content = h('div', { role: 'status' });
+    const disclosure = h('details', {}, h('summary', {}, 'View history'), content);
+    let loading = false;
+    let loaded = false;
+    async function load() {
+      if (loading || loaded) return;
+      loading = true;
+      content.textContent = 'Loading history…';
+      try {
+        const events = await api(`/api/admin/sessions/${item.id}/history`);
+        content.replaceChildren(events.length ? h('ol', {}, events.map(event => h('li', {},
+          `${event.action === 'cancel' ? 'Cancelled' : 'Published'} · Version ${event.version} · ${event.actorUsername ?? 'Unknown account'} · `,
+          h('time', { datetime: event.createdAt }, new Date(event.createdAt).toLocaleString())))) :
+          h('p', {}, 'No publication or cancellation recorded.'));
+        loaded = true;
+      } catch {
+        content.replaceChildren(h('p', {}, 'History could not be loaded.'),
+          h('button', { type: 'button', onclick: load }, 'Retry history'));
+      } finally {
+        loading = false;
+      }
+    }
+    disclosure.addEventListener('toggle', () => { if (disclosure.open) void load(); });
+    return disclosure;
+  }
+
   function drawSessions() {
     filtersByRoot.set(root, { search: search.value, section: sectionFilter.value, status: statusFilter.value });
     const query = search.value.trim().toLowerCase();
@@ -96,7 +123,7 @@ export async function render(context) {
           h('td', { className: 'session-date', role: 'cell' }, item.date),
           h('td', { className: 'session-period', role: 'cell' }, item.period),
           h('td', { className: 'session-state', role: 'cell' }, h('span', { className: 'badge', 'data-state': item.state }, states[item.state])),
-          h('td', { role: 'cell' }, item.state === 'cancelled' ? '—' : h('details', {},
+          h('td', { role: 'cell' }, classHistory(item), item.state === 'cancelled' ? null : h('details', {},
             h('summary', {}, 'Cancel class'),
             formWith('Confirm cancellation', [label('Reason', input('reason', { required: true, maxlength: 500 }))], async data => {
               try {

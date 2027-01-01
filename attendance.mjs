@@ -825,6 +825,19 @@ export function createAttendance(db) {
       return sessionDetail(authorizedSession(user, id));
     },
 
+    adminSessionHistory(user, id) {
+      if (user?.role !== 'admin') fail(403, 'Administrator access is required.');
+      const row = authorizedSession(user, id);
+      const withAccounts = hasAccounts.get();
+      return db.prepare(`
+        SELECT r.version, r.action, ${withAccounts ? 'a.username' : 'NULL'} AS actorUsername,
+          r.created_at AS createdAt
+        FROM attendance_revisions r
+        ${withAccounts ? 'LEFT JOIN accounts a ON a.id = r.actor_id' : ''}
+        WHERE r.session_id = ? AND r.version <= ? ORDER BY r.version DESC
+      `).all(row.id, row.version);
+    },
+
     save(user, id, input) {
       const { version, marks, annotations, photo, photoCorners, review, reason, publish = false } = input ?? {};
       return write(() => {

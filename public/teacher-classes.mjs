@@ -42,7 +42,15 @@ export function sessionRegisterCsv(sessionDetail, { generatedAt } = {}) {
   return csv([...metadata(sessionDetail, generatedAt), ['Date', session.date ?? ''], ['Period', session.period ?? ''], [], ['Roll', 'Student', 'Mark'],
     ...roster.map(s => [rollCell(s.rollNumber), s.name, markLabel(sessionMark(session, s.studentId ?? s.id))])]);
 }
-export function filterAttentionStudents(students, filter) {
+import { isoDate, localToday } from './student-chart.mjs';
+
+function reminderLabel(followUp, today) {
+  const date = followUp?.reminderDate;
+  if (!date || followUp.status === 'completed' || date > today) return '';
+  return date === today ? 'Due today' : 'Overdue';
+}
+
+export function filterAttentionStudents(students, filter, today = isoDate(localToday())) {
   return (students ?? []).filter(s => {
     switch (filter) {
       case 'below_cutoff': return !!s.belowCutoff;
@@ -50,6 +58,7 @@ export function filterAttentionStudents(students, filter) {
       case 'consecutive_2': return s.consecutiveAbsences >= 2;
       case 'recent_3_of_5': return (s.recentMarks ?? []).slice(0, 5).filter(m => markLabel(m) === 'A').length >= 3;
       case 'no_records': return !s.held && !(s.attended || s.absent || s.excused);
+      case 'followups_due': return Boolean(reminderLabel(s.followUp, today));
       default: return true;
     }
   });
@@ -90,8 +99,14 @@ export function renderMyClasses({ container, api, h, notify, openSession }) {
     try { const data = await api(`/api/teacher/classes/${encodeURIComponent(id)}${query()}`); if (request !== sequence) return; report = data; tab = 'students'; renderClass(); }
     catch (e) { if (request === sequence) { container.replaceChildren(button('Back to classes', overview), h('p', {}, 'Could not load class.'), button('Retry', () => loadClass(id))); error(e); } }
   }
-  function followUp(student) {
+  function followUp(student, today, onSaved) {
     const follow = student.followUp ?? {};
+    const summary = h('summary', {});
+    const updateSummary = () => {
+      const label = reminderLabel(student.followUp, today);
+      summary.textContent = label ? `Follow-up · ${label} · ${student.followUp.reminderDate}` : 'Follow-up';
+    };
+    updateSummary();
     const select = h('select', { 'aria-label': `Follow-up status for ${student.name}`, value: follow.status ?? '' },
       ...[['', 'No status'], ['needs_discussion', 'Needs discussion'], ['spoke', 'Spoke'], ['adviser', 'Adviser'], ['completed', 'Completed']].map(([value, label]) => h('option', { value }, label)));
     select.value = follow.status ?? '';
@@ -105,22 +120,29 @@ export function renderMyClasses({ container, api, h, notify, openSession }) {
       pending = true;
       saveButton.disabled = clearButton.disabled = true;
       const payload = { assignmentId: report.assignment.id, studentId: student.studentId, status: clear ? null : select.value || null, note: clear ? '' : note.value, reminderDate: clear ? null : reminder.value || null };
-      try { await api('/api/teacher/followups', { method: 'PUT', body: payload }); student.followUp = payload; select.value = payload.status ?? ''; note.value = payload.note; reminder.value = payload.reminderDate ?? ''; notify(clear ? 'Follow-up cleared.' : 'Follow-up saved.'); } catch (e) { error(e); }
+      try { await api('/api/teacher/followups', { method: 'PUT', body: payload }); student.followUp = payload; select.value = payload.status ?? ''; note.value = payload.note; reminder.value = payload.reminderDate ?? ''; updateSummary(); onSaved(); notify(clear ? 'Follow-up cleared.' : 'Follow-up saved.'); } catch (e) { error(e); }
       finally { pending = false; saveButton.disabled = clearButton.disabled = false; }
     };
-    return h('details', {}, h('summary', {}, 'Follow-up'), h('form', { onSubmit: e => { e.preventDefault(); save(false); } },
+    return h('details', {}, summary, h('form', { onSubmit: e => { e.preventDefault(); save(false); } },
       h('label', {}, 'Status', select), h('label', {}, 'Teacher note', note), h('label', {}, 'Reminder date', reminder),
       h('div', { className: 'actions' }, saveButton, clearButton)));
   }
   function studentsView() {
-    const filter = h('select', { 'aria-label': 'Filter students' }, ...[['all', 'All'], ['below_cutoff', 'Below cutoff'], ['below_minimum', 'Below 75% minimum'], ['consecutive_2', '2+ consecutive absences'], ['recent_3_of_5', '3+ absent in last 5'], ['no_records', 'No records yet']].map(([v, label]) => h('option', { value: v }, label)));
+    const filter = h('select', { 'aria-label': 'Filter students' }, ...[['all', 'All'], ['followups_due', 'Follow-ups due'], ['below_cutoff', 'Below cutoff'], ['below_minimum', 'Below 75% minimum'], ['consecutive_2', '2+ consecutive absences'], ['recent_3_of_5', '3+ absent in last 5'], ['no_records', 'No records yet']].map(([v, label]) => h('option', { value: v }, label)));
     const search = h('input', { type: 'search', placeholder: 'Name or roll number' }); const result = h('div', {});
     const update = () => {
       const term = search.value.trim().toLocaleLowerCase();
-      const students = filterAttentionStudents(report.students, filter.value).filter(s => `${s.name} ${s.rollNumber}`.toLocaleLowerCase().includes(term));
+      const today = isoDate(localToday());
+      const students = filterAttentionStudents(report.students, filter.value, today).filter(s => `${s.name} ${s.rollNumber}`.toLocaleLowerCase().includes(term));
       const rows = students.map(s => h('tr', {}, h('th', { scope: 'row' }, s.rollNumber), h('td', {}, s.name), h('td', {}, `${s.attended}/${s.held}`), h('td', {}, percentText(s.percent)), h('td', {}, s.consecutiveAbsences ?? 0),
         h('td', {}, ...(s.recentMarks ?? []).slice(0, 5).map(m => h('span', { className: 'badge', 'aria-label': markStatus(m) ?? 'No mark' }, markLabel(m)))),
-        h('td', {}, `Need ${s.neededForMinimum ?? '—'} for ${report.minimumAttendance ?? 75}% / ${s.neededForCutoff ?? '—'} for ${report.cutoff ?? 85}%`), h('td', {}, followUp(s))));
+        h('td', {}, `Need ${s.neededForMinimum ?? '—'} for ${report.minimumAttendance ?? 75}% / ${s.neededForCutoff ?? '—'} for ${report.cutoff ?? 85}%`),
+        h('td', {}, followUp(s, today, () => {
+          if (filter.value === 'followups_due' && !reminderLabel(s.followUp, today)) {
+            update();
+            filter.focus?.();
+          }
+        }))));
       result.replaceChildren(h('p', { role: 'status', className: 'muted' }, `${students.length} students`), rows.length ? table(['Roll', 'Student', 'Present / counted', 'Attendance', 'Consecutive misses', 'Recent marks', 'Recovery guidance', 'Follow-up'], rows, 'Student attendance and follow-up') : h('p', {}, 'No students match these filters.'));
     };
     filter.addEventListener('change', update); search.addEventListener('input', update); update();

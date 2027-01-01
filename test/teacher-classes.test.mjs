@@ -346,6 +346,21 @@ test('renderMyClasses: saves and clears a teacher follow-up with the expected PU
   assert.deepEqual(ui.notices.at(-1), ['Follow-up cleared.']);
 });
 
+test('renderMyClasses: due follow-ups can be found and cleared without writing on filter change', async () => {
+  const ui = uiHarness(); await settle();
+  ui.report.students[0].followUp.reminderDate = '2000-01-01';
+  ui.report.students[1].followUp = { status: 'completed', reminderDate: '2000-01-01' };
+  await button(ui.container, 'Open').trigger('click'); await settle();
+  const filter = byTag(ui.container, 'select').find(x => x.attrs['aria-label'] === 'Filter students');
+  filter.value = 'followups_due';
+  await filter.trigger('change');
+  assert.match(ui.container.textContent, /Asha.*Overdue/);
+  assert.doesNotMatch(ui.container.textContent, /Bina/);
+  assert.ok(!ui.calls.some(call => call.options?.method === 'PUT'));
+  await button(ui.container, 'Clear').trigger('click'); await settle();
+  assert.match(ui.container.textContent, /No students match/);
+});
+
 test('renderMyClasses: reports failed saves without changing the saved follow-up', async () => {
   const report = fixture(), before = structuredClone(report.students[0].followUp);
   const ui = uiHarness((path, options) => {
