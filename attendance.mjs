@@ -791,12 +791,19 @@ export function createAttendance(db) {
       const time = sessionPeriod(period);
       const periodKey = String(time).replace(/^0+(?=\d+$)/, '');
       return write(() => {
-        const assigned = db.prepare('SELECT section_id FROM attendance_assignments WHERE id = ?')
+        const assigned = db.prepare('SELECT section_id, teacher_key FROM attendance_assignments WHERE id = ?')
           .get(assignment);
         if (!assigned) fail(404, 'Assignment not found.');
         if (!db.prepare('SELECT 1 FROM attendance_students WHERE section_id = ? LIMIT 1').get(assigned.section_id)) {
           fail(409, 'Import the section roster before scheduling a class.');
         }
+        const clash = db.prepare(`
+          SELECT 1 FROM attendance_sessions s
+          JOIN attendance_assignments a ON a.id = s.assignment_id
+          WHERE s.date = ? AND s.period_key = ? AND s.state <> 'cancelled'
+            AND s.section_id <> ? AND a.teacher_key = ? LIMIT 1
+        `).get(day, periodKey, assigned.section_id, assigned.teacher_key);
+        if (clash) fail(409, 'This teacher already has a class in another section in that period.');
         const session = db.prepare(`
           INSERT INTO attendance_sessions (section_id, assignment_id, date, period, period_key)
           VALUES (?, ?, ?, ?, ?) ON CONFLICT (section_id, date, period_key) DO NOTHING

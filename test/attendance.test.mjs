@@ -204,6 +204,30 @@ test('duplicate schedule and attendance submissions are handled and CSV roster i
   assert.ok(JSON.stringify(imported.data).includes('003'));
 });
 
+test('admin scheduling rejects teacher clashes across sections and releases cancelled slots', async t => {
+  const { login, expectResponse, request } = await fixture(t);
+  const admin = await login('admin');
+  const { assignments: [first] } = await expectResponse('/api/admin/setup', { cookie: admin });
+  const post = (path, body, status = 201) => expectResponse(path, { method: 'POST', cookie: admin, body }, status);
+  const section = await post('/api/admin/sections', { name: 'Synthetic second section' });
+  await post(`/api/admin/sections/${section.id}/roster`, {
+    format: 'csv', contents: Buffer.from('roll_number,name\n001,Synthetic Student\n').toString('base64'),
+  }, 200);
+  const second = await post('/api/admin/assignments', { sectionId: section.id, teacherId: first.teacherId, subject: 'Synthetic class' });
+  const date = '2026-12-03';
+  const original = await post('/api/admin/schedule', { assignmentId: first.id, date, period: 1 });
+  const conflict = await request('/api/admin/schedule', {
+    method: 'POST', cookie: admin, body: { assignmentId: second.id, date, period: '01' },
+  });
+  assert.equal(conflict.status, 409);
+  assert.match(conflict.data.error, /teacher already has a class/i);
+  assert.deepEqual((await expectResponse('/api/sessions', { cookie: admin })).map(session => session.id), [original.id]);
+  await expectResponse(`/api/sessions/${original.id}`, {
+    method: 'DELETE', cookie: admin, body: { version: original.version, reason: 'Synthetic cancellation' },
+  });
+  await post('/api/admin/schedule', { assignmentId: second.id, date, period: 1 });
+});
+
 test('photo drafts stay private, reject stale edits, and accept teacher corrections before publishing', async t => {
   const { request, login } = await fixture(t);
   const admin = await login('admin');
