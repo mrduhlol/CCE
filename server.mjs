@@ -151,6 +151,32 @@ export function createApp({ database = ':memory:', seedDemo = true, seedStaffTea
   db.exec('CREATE TABLE IF NOT EXISTS local_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
   const auth = createAuth(db);
   const attendance = createAttendance(db);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS teacher_coverage_eligibility (
+      teacher_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+      active INTEGER NOT NULL CHECK (active IN (0, 1)),
+      subjects TEXT NOT NULL CHECK (json_valid(subjects) AND json_type(subjects) = 'array'),
+      version INTEGER NOT NULL CHECK (version >= 1),
+      updated_by INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+      updated_at TEXT NOT NULL
+    ) STRICT
+  `);
+  const readEligibility = db.prepare(`
+    SELECT teacher_id AS teacherId, active, subjects, version, updated_at AS updatedAt
+    FROM teacher_coverage_eligibility
+  `);
+  const saveEligibility = db.prepare(`
+    INSERT INTO teacher_coverage_eligibility (teacher_id, active, subjects, version, updated_by, updated_at)
+    SELECT id, ?, ?, 1, ?, ? FROM accounts
+    WHERE id = ? AND role = 'teacher' AND (? = 0 OR EXISTS (
+      SELECT 1 FROM teacher_coverage_eligibility WHERE teacher_id = accounts.id
+    ))
+    ON CONFLICT (teacher_id) DO UPDATE SET
+      active = excluded.active, subjects = excluded.subjects, version = teacher_coverage_eligibility.version + 1,
+      updated_by = excluded.updated_by, updated_at = excluded.updated_at
+    WHERE teacher_coverage_eligibility.version = ?
+    RETURNING version
+  `);
   const passwords = demoPasswords ?? newPasswords();
   const credentials = seedDemo && prepareDemo(db, auth, attendance, passwords) ? passwords : null;
   if (seedStaffTeachers) {
@@ -351,7 +377,31 @@ export function createApp({ database = ':memory:', seedDemo = true, seedStaffTea
         if (method === 'GET' && history) return json(res, attendance.adminSessionHistory(user, Number(history[1])));
         if (method === 'GET' && path === '/api/admin/setup') {
           return json(res, { sections: attendance.sections(), assignments: attendance.assignments(),
-            teachers: auth.listAccounts('teacher'), cutoff: attendance.getCutoff() });
+            teachers: auth.listAccounts('teacher'), cutoff: attendance.getCutoff(),
+            coverageEligibility: readEligibility.all().map(row => ({
+              ...row, active: Boolean(row.active), subjects: JSON.parse(row.subjects),
+            })) });
+        }
+        if (method === 'PUT' && path === '/api/admin/coverage-eligibility') {
+          const { teacherId, active, subjects, version } = await readJson(req, 16 * 1024);
+          user = auth.current(req);
+          requireRole(user, 'admin');
+          if (!Number.isSafeInteger(teacherId) || !auth.listAccounts('teacher').some(account => account.id === teacherId)) {
+            fail(400, 'Choose a teacher account.');
+          }
+          if (typeof active !== 'boolean' || !Number.isSafeInteger(version) || version < 0 ||
+              !Array.isArray(subjects) || subjects.some(subject => typeof subject !== 'string')) {
+            fail(400, 'Provide the coverage status, approved subjects, and current version.');
+          }
+          const available = new Map(attendance.assignments().map(({ subject }) => [subject.toLowerCase(), subject]));
+          const keys = [...new Set(subjects.map(subject => subject.trim().toLowerCase()))];
+          if (keys.some(subject => !available.has(subject)) || (active && !keys.length)) {
+            fail(400, 'Choose approved subjects from teaching assignments before activating coverage.');
+          }
+          const saved = saveEligibility.get(Number(active), JSON.stringify(keys.map(key => available.get(key)).sort()),
+            user.id, new Date().toISOString(), teacherId, version, version);
+          if (!saved) fail(409, 'Coverage eligibility changed. Refresh the page before saving again.');
+          return json(res, { version: saved.version });
         }
         const roster = path.match(/^\/api\/admin\/sections\/(\d+)\/roster$/);
         if (method === 'GET' && roster) return json(res, attendance.roster(Number(roster[1])));

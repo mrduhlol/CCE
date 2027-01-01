@@ -200,6 +200,52 @@ export async function render(context) {
   ], async data => { await action('/api/admin/assignments', {
     sectionId: Number(data.get('sectionId')), teacherId: Number(data.get('teacherId')), subject: data.get('subject'),
   }); }, 'Teacher assigned.');
+
+  function coverageForm() {
+    const subjects = new Map(setup.assignments.map(({ subject }) => [subject.toLowerCase(), subject]));
+    if (!setup.teachers.length || !subjects.size) {
+      return h('p', {}, 'Create a teacher login and a teaching assignment to configure coverage eligibility.');
+    }
+    const saved = new Map((setup.coverageEligibility ?? []).map(record => [record.teacherId, record]));
+    const teacher = chooser('teacherId', optionList(setup.teachers, item => item.username), 'Choose a teacher');
+    const active = input('coverage-active', { type: 'checkbox' });
+    const choices = [...subjects.values()].sort((a, b) => a.localeCompare(b)).map(subject => ({
+      subject, checkbox: input('subject', { type: 'checkbox', value: subject }),
+    }));
+    const controls = h('fieldset', { disabled: true, className: 'coverage-choices' },
+      label('Active for substitute coverage', active),
+      h('fieldset', {}, h('legend', {}, 'Approved subjects'), choices.map(({ subject, checkbox }) => label(subject, checkbox))),
+      h('button', { type: 'submit', className: 'primary' }, 'Save coverage eligibility'));
+    const status = h('p', { role: 'status' });
+    teacher.addEventListener('change', () => {
+      const record = saved.get(Number(teacher.value));
+      controls.disabled = !teacher.value;
+      active.checked = record?.active ?? false;
+      const approved = new Set(record?.subjects.map(subject => subject.toLowerCase()));
+      for (const { subject, checkbox } of choices) checkbox.checked = approved.has(subject.toLowerCase());
+      status.textContent = '';
+    });
+    let saving = false;
+    return h('form', { onsubmit: async event => {
+      event.preventDefault();
+      if (saving || !teacher.value) return;
+      const teacherId = Number(teacher.value);
+      const value = { teacherId, active: active.checked, subjects: choices.filter(({ checkbox }) => checkbox.checked)
+        .map(({ subject }) => subject), version: saved.get(teacherId)?.version ?? 0 };
+      saving = teacher.disabled = controls.disabled = true;
+      status.textContent = 'Saving coverage eligibility…';
+      try {
+        const result = await action('/api/admin/coverage-eligibility', value, 'PUT');
+        saved.set(teacherId, { ...value, version: result.version });
+        status.textContent = 'Coverage eligibility saved.';
+      } catch (error) {
+        status.textContent = error.message;
+      } finally {
+        saving = teacher.disabled = controls.disabled = false;
+      }
+    } }, h('p', { className: 'muted' }, 'Approve subjects individually. These settings do not assign a class or grant register access.'),
+    label('Teacher', teacher), controls, status);
+  }
   const scheduleForm = formWith('Schedule class', [
     label('Teaching assignment', chooser('assignmentId', optionList(setup.assignments, item =>
       `${item.subject}, ${item.sectionName} (${setup.teachers.find(teacher => teacher.id === item.teacherId)?.username ?? 'teacher'})`), 'Choose an assignment')),
@@ -254,6 +300,7 @@ export async function render(context) {
       setupGroup('Import a roster', rosterForm),
       setupGroup('Create a section', sectionForm),
       setupGroup('Assign a teacher', assignmentForm),
+      setupGroup('Manage substitute eligibility', coverageForm()),
       setupGroup('Create a teacher login', accountForm('teacher')),
       setupGroup('Create a student login', accountForm('student')),
       setupGroup('Set the attendance cutoff', cutoffForm),

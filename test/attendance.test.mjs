@@ -204,6 +204,44 @@ test('duplicate schedule and attendance submissions are handled and CSV roster i
   assert.ok(JSON.stringify(imported.data).includes('003'));
 });
 
+test('coverage eligibility requires explicit admin approval and grants no register access', async t => {
+  const { login, request, expectResponse } = await fixture(t);
+  const admin = await login('admin');
+  const teacher = await login('teacher');
+  const student = await login('student');
+  const { assignments: [assigned], coverageEligibility } = await expectResponse('/api/admin/setup', { cookie: admin });
+  assert.deepEqual(coverageEligibility, []);
+  const password = 'synthetic-cover-password';
+  const candidate = await expectResponse('/api/admin/accounts', {
+    method: 'POST', cookie: admin, body: { role: 'teacher', username: 'synthetic-cover', password },
+  }, 201);
+  const path = '/api/admin/coverage-eligibility';
+  const body = { teacherId: candidate.id, active: true, subjects: ['Data Structures'], version: 0 };
+  const save = (cookie, patch = {}) => request(path, { method: 'PUT', cookie, body: { ...body, ...patch } });
+  for (const cookie of [teacher, student]) assert.equal((await save(cookie)).status, 403);
+  assert.equal((await save()).status, 401);
+  for (const invalid of [{ teacherId: 999999 }, { subjects: [] }, { subjects: ['Unknown subject'] }, { active: 'true' }]) {
+    assert.equal((await save(admin, invalid)).status, 400);
+  }
+  assert.deepEqual((await save(admin, { subjects: ['data structures', 'Data Structures'] })).data, { version: 1 });
+  assert.equal((await save(admin)).status, 409);
+  const { coverageEligibility: [approved] } = await expectResponse('/api/admin/setup', { cookie: admin });
+  assert.deepEqual(approved, { teacherId: candidate.id, active: true, subjects: body.subjects, version: 1,
+    updatedAt: approved.updatedAt });
+  const cover = await request('/api/login', { method: 'POST', body: { username: 'synthetic-cover', password } });
+  assert.equal(cover.status, 200);
+  const session = await expectResponse('/api/admin/schedule', {
+    method: 'POST', cookie: admin, body: { assignmentId: assigned.id, date: '2026-12-03', period: 1 },
+  }, 201);
+  assert.deepEqual(await expectResponse('/api/sessions', { cookie: cover.cookie }), []);
+  await expectResponse(`/api/sessions/${session.id}`, { cookie: cover.cookie }, 403);
+  await expectResponse(`/api/sessions/${session.id}`, {
+    method: 'PUT', cookie: cover.cookie, body: { version: session.version, marks: [] },
+  }, 403);
+  assert.deepEqual((await save(admin, { active: false, subjects: [], version: 1 })).data, { version: 2 });
+  assert.equal((await expectResponse('/api/admin/setup', { cookie: admin })).coverageEligibility[0].active, false);
+});
+
 test('admin scheduling rejects teacher clashes across sections and releases cancelled slots', async t => {
   const { login, expectResponse, request } = await fixture(t);
   const admin = await login('admin');
