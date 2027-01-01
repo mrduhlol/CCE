@@ -52,7 +52,10 @@ function sessionPeriod(value) {
 
 function sessionItem(row) {
   const { id, sectionId, sectionName, subject, teacherId, date, period, state, version } = row;
-  return { id, sectionId, sectionName, subject, teacherId, date, period, state, version };
+  return { id, sectionId, sectionName, subject, teacherId, date, period, state, version,
+    ...(row.coverTeacherId == null ? {} : {
+      coverTeacherId: row.coverTeacherId, coverageLocked: Boolean(row.coverageLocked),
+    }) };
 }
 
 function normalizedMarks(marks, roster) {
@@ -361,15 +364,30 @@ export function createAttendance(db) {
     `));
   }
 
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS attendance_coverage_events (
+      session_id INTEGER NOT NULL REFERENCES attendance_sessions(id),
+      version INTEGER NOT NULL,
+      teacher_id INTEGER NOT NULL,
+      admin_id INTEGER NOT NULL,
+      action TEXT NOT NULL CHECK (action IN ('assign', 'revoke')),
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (session_id, version)
+    ) STRICT
+  `);
   const sessionFields = `s.id, s.section_id AS sectionId, sec.name AS sectionName,
-    a.subject, a.teacher_id AS teacherId, s.date, s.period, s.state, s.version`;
+    a.subject, a.teacher_id AS teacherId, s.date, s.period, s.state, s.version,
+    CASE WHEN c.action = 'assign' THEN c.teacher_id END AS coverTeacherId,
+    s.published_version IS NOT NULL AS coverageLocked`;
   const sessionTables = `
     FROM attendance_sessions s
     JOIN attendance_sections sec ON sec.id = s.section_id
     JOIN attendance_assignments a ON a.id = s.assignment_id
+    LEFT JOIN attendance_coverage_events c ON c.session_id = s.id
+      AND c.version = (SELECT MAX(version) FROM attendance_coverage_events WHERE session_id = s.id)
   `;
   const readSession = db.prepare(`
-    SELECT ${sessionFields}, a.teacher_key AS teacherKey, s.draft_marks AS draftMarks,
+    SELECT ${sessionFields}, a.teacher_key AS teacherKey, s.period_key AS periodKey, s.draft_marks AS draftMarks,
       COALESCE(p.data, s.draft_photo) AS photo, s.draft_photo_hash AS photoHash,
       s.draft_review AS review, s.draft_corners AS corners, s.draft_annotations AS draftAnnotations,
       s.published_version AS publishedVersion
@@ -472,6 +490,17 @@ export function createAttendance(db) {
     const row = readSession.get(positiveId(id, 'Session ID'));
     if (!row) fail(404, 'Session not found.');
     if (user.role === 'teacher' && row.teacherKey !== String(user.id)) {
+      fail(403, 'This session belongs to another teacher.');
+    }
+    return row;
+  }
+
+  function registerSession(user, id) {
+    requireStaff(user);
+    const row = readSession.get(positiveId(id, 'Session ID'));
+    if (!row) fail(404, 'Session not found.');
+    if (user.role === 'teacher' && row.teacherKey !== String(user.id) &&
+        (row.coverTeacherId !== user.id || row.state === 'cancelled' || row.publishedVersion !== null)) {
       fail(403, 'This session belongs to another teacher.');
     }
     return row;
@@ -798,11 +827,11 @@ export function createAttendance(db) {
           fail(409, 'Import the section roster before scheduling a class.');
         }
         const clash = db.prepare(`
-          SELECT 1 FROM attendance_sessions s
-          JOIN attendance_assignments a ON a.id = s.assignment_id
+          SELECT 1 ${sessionTables}
           WHERE s.date = ? AND s.period_key = ? AND s.state <> 'cancelled'
-            AND s.section_id <> ? AND a.teacher_key = ? LIMIT 1
-        `).get(day, periodKey, assigned.section_id, assigned.teacher_key);
+            AND s.section_id <> ? AND (a.teacher_key = ? OR
+              (c.action = 'assign' AND CAST(c.teacher_id AS TEXT) = ?)) LIMIT 1
+        `).get(day, periodKey, assigned.section_id, assigned.teacher_key, assigned.teacher_key);
         if (clash) fail(409, 'This teacher already has a class in another section in that period.');
         const session = db.prepare(`
           INSERT INTO attendance_sessions (section_id, assignment_id, date, period, period_key)
@@ -824,32 +853,83 @@ export function createAttendance(db) {
       const order = 'ORDER BY s.date DESC, s.period, s.id';
       const rows = user.role === 'admin'
         ? db.prepare(`${query} ${order}`).all()
-        : db.prepare(`${query} WHERE a.teacher_key = ? ${order}`).all(String(user.id));
+        : db.prepare(`${query} WHERE a.teacher_key = ? OR
+          (c.action = 'assign' AND c.teacher_id = ? AND s.state <> 'cancelled' AND s.published_version IS NULL)
+          ${order}`).all(String(user.id), user.id);
       return rows.map(sessionItem);
     },
 
     detail(user, id) {
-      return sessionDetail(authorizedSession(user, id));
+      return sessionDetail(registerSession(user, id));
+    },
+
+    setCoverage(user, id, { version, teacherId } = {}) {
+      if (user?.role !== 'admin') fail(403, 'Administrator access is required.');
+      return write(() => {
+        const row = authorizedSession(user, id);
+        requireCurrent(row, version);
+        if (row.publishedVersion !== null) fail(409, 'Coverage is locked after publication.');
+        const revoking = teacherId === null;
+        if (revoking) {
+          if (row.coverTeacherId == null) fail(409, 'No substitute is assigned.');
+        } else {
+          const teacher = positiveId(teacherId, 'Teacher ID');
+          if (row.state !== 'awaiting_upload' || row.coverTeacherId != null) {
+            fail(409, 'Assign coverage before attendance entry begins.');
+          }
+          if (String(teacher) === row.teacherKey) fail(400, 'Choose a different teacher.');
+          const eligible = db.prepare(`
+            SELECT 1 FROM teacher_coverage_eligibility e JOIN accounts ac ON ac.id = e.teacher_id
+            JOIN json_each(e.subjects) subject
+            WHERE e.teacher_id = ? AND ac.role = 'teacher' AND e.active = 1 AND subject.value = ? COLLATE NOCASE
+          `).get(teacher, row.subject);
+          if (!eligible) fail(400, 'Choose a teacher approved for this subject.');
+          const clash = db.prepare(`
+            SELECT 1 ${sessionTables}
+            WHERE s.date = ? AND s.period_key = ? AND s.state <> 'cancelled' AND s.id <> ?
+              AND (a.teacher_key IN (?, ?) OR (c.action = 'assign' AND c.teacher_id = ?)) LIMIT 1
+          `).get(row.date, row.periodKey, row.id, row.teacherKey, String(teacher), teacher);
+          if (clash) fail(409, 'One of the teachers already has a class in that period.');
+        }
+        db.prepare(`
+          INSERT INTO attendance_coverage_events (session_id, version, teacher_id, admin_id, action, created_at)
+          VALUES (?, ?, ?, ?, ?, ?)
+        `).run(row.id, row.version + 1, revoking ? row.coverTeacherId : teacherId,
+          user.id, revoking ? 'revoke' : 'assign', new Date().toISOString());
+        applySessionUpdate(row, 'awaiting_upload', '[]', null, null, { corners: null, annotations: '{}' });
+        return sessionItem(readSession.get(row.id));
+      });
     },
 
     adminSessionHistory(user, id) {
       if (user?.role !== 'admin') fail(403, 'Administrator access is required.');
       const row = authorizedSession(user, id);
       const withAccounts = hasAccounts.get();
-      return db.prepare(`
+      const revisions = db.prepare(`
         SELECT r.version, r.action, ${withAccounts ? 'a.username' : 'NULL'} AS actorUsername,
           r.created_at AS createdAt
         FROM attendance_revisions r
         ${withAccounts ? 'LEFT JOIN accounts a ON a.id = r.actor_id' : ''}
         WHERE r.session_id = ? AND r.version <= ? ORDER BY r.version DESC
       `).all(row.id, row.version);
+      const coverage = withAccounts ? db.prepare(`
+        SELECT c.version, c.action, a.username AS actorUsername, t.username AS substituteUsername, c.created_at AS createdAt
+        FROM attendance_coverage_events c
+        LEFT JOIN accounts a ON a.id = c.admin_id LEFT JOIN accounts t ON t.id = c.teacher_id
+        WHERE c.session_id = ?
+      `).all(row.id) : [];
+      return [...revisions, ...coverage].sort((a, b) => b.version - a.version);
     },
 
     save(user, id, input) {
       const { version, marks, annotations, photo, photoCorners, review, reason, publish = false } = input ?? {};
       return write(() => {
-        const row = authorizedSession(user, id);
+        const row = registerSession(user, id);
         requireCurrent(row, version);
+        if (user.role === 'teacher' && row.coverTeacherId != null &&
+            (row.publishedVersion === null ? user.id !== row.coverTeacherId : row.teacherKey !== String(user.id))) {
+          fail(403, 'This register is assigned to another teacher.');
+        }
         if (typeof publish !== 'boolean') fail(400, 'Publish must be a boolean.');
         const snapshot = readSnapshot.all(row.id);
         const nextMarks = marks === undefined ? JSON.parse(row.draftMarks) : normalizedMarks(marks, snapshot);

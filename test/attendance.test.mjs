@@ -204,7 +204,7 @@ test('duplicate schedule and attendance submissions are handled and CSV roster i
   assert.ok(JSON.stringify(imported.data).includes('003'));
 });
 
-test('coverage eligibility requires explicit admin approval and grants no register access', async t => {
+test('admin-approved coverage grants only one register until revocation or publication', async t => {
   const { login, request, expectResponse } = await fixture(t);
   const admin = await login('admin');
   const teacher = await login('teacher');
@@ -238,6 +238,74 @@ test('coverage eligibility requires explicit admin approval and grants no regist
   await expectResponse(`/api/sessions/${session.id}`, {
     method: 'PUT', cookie: cover.cookie, body: { version: session.version, marks: [] },
   }, 403);
+  const pathFor = id => `/api/sessions/${id}`;
+  const coverage = (cookie, version, teacherId) => request(`/api/admin/sessions/${session.id}/coverage`, {
+    method: 'PUT', cookie, body: { version, teacherId },
+  });
+  assert.equal((await coverage(teacher, session.version, candidate.id)).status, 403);
+  assert.equal((await coverage(student, session.version, candidate.id)).status, 403);
+  assert.equal((await coverage(undefined, session.version, candidate.id)).status, 401);
+  const substituteSection = await expectResponse('/api/admin/sections', {
+    method: 'POST', cookie: admin, body: { name: 'Synthetic cover section' },
+  }, 201);
+  await expectResponse(`/api/admin/sections/${substituteSection.id}/roster`, {
+    method: 'POST', cookie: admin, body: {
+      format: 'csv', contents: Buffer.from('roll_number,name\n001,Synthetic Learner\n').toString('base64'),
+    },
+  });
+  const assignment = await expectResponse('/api/admin/assignments', {
+    method: 'POST', cookie: admin, body: { sectionId: substituteSection.id, teacherId: candidate.id, subject: 'Data Structures' },
+  }, 201);
+  const schedule = (period, status = 201) => expectResponse('/api/admin/schedule', {
+    method: 'POST', cookie: admin, body: { assignmentId: assignment.id, date: '2026-12-03', period },
+  }, status);
+  const clash = await schedule('01');
+  assert.equal((await coverage(admin, session.version, candidate.id)).status, 409);
+  await expectResponse(pathFor(clash.id), {
+    method: 'DELETE', cookie: admin, body: { version: clash.version, reason: 'Synthetic conflict removed' },
+  });
+  const unrelated = await expectResponse('/api/admin/schedule', {
+    method: 'POST', cookie: admin, body: { assignmentId: assigned.id, date: '2026-12-03', period: 2 },
+  }, 201);
+  const grant = await coverage(admin, session.version, candidate.id);
+  assert.equal(grant.status, 200);
+  assert.equal(grant.data.teacherId, assigned.teacherId);
+  assert.equal(grant.data.coverTeacherId, candidate.id);
+  assert.equal(grant.data.version, session.version + 1);
+  assert.ok((await expectResponse('/api/sessions', { cookie: cover.cookie })).some(item => item.id === session.id));
+  await schedule(1, 409);
+  await expectResponse(pathFor(unrelated.id), { cookie: cover.cookie }, 403);
+  await expectResponse(`/api/teacher/classes/${assigned.id}`, { cookie: cover.cookie }, 403);
+  const detail = await expectResponse(pathFor(session.id), { cookie: cover.cookie });
+  const marks = detail.roster.map(({ id: studentId }, index) => ({ studentId, status: index ? 'present' : 'absent' }));
+  const saveRegister = (cookie, version, publish = false) => request(pathFor(session.id), {
+    method: 'PUT', cookie, body: { marks, version, publish },
+  });
+  assert.equal((await saveRegister(teacher, session.version)).status, 409);
+  assert.equal((await saveRegister(teacher, detail.version)).status, 403);
+  const draft = await saveRegister(cover.cookie, detail.version);
+  assert.equal(draft.status, 200);
+  const revoked = await coverage(admin, draft.data.version, null);
+  assert.equal(revoked.status, 200);
+  await expectResponse(pathFor(session.id), { cookie: cover.cookie }, 403);
+  assert.equal((await saveRegister(cover.cookie, draft.data.version)).status, 403);
+  assert.deepEqual((await expectResponse(pathFor(session.id), { cookie: teacher })).marks, []);
+  const reassigned = await coverage(admin, revoked.data.version, candidate.id);
+  assert.equal(reassigned.status, 200);
+  const publication = await saveRegister(cover.cookie, reassigned.data.version, true);
+  assert.equal(publication.status, 200);
+  assert.equal(publication.data.history.at(-1).actorUsername, 'synthetic-cover');
+  assert.equal((await coverage(admin, publication.data.version, null)).status, 409);
+  await expectResponse(pathFor(session.id), { cookie: cover.cookie }, 403);
+  const correction = await expectResponse('/api/corrections', {
+    method: 'POST', cookie: student, body: { sessionId: session.id, reason: 'Synthetic request' },
+  }, 201);
+  await expectResponse(`/api/corrections/${correction.id}`, {
+    method: 'PUT', cookie: cover.cookie, body: { decision: 'approved', reason: 'Synthetic decision' },
+  }, 403);
+  const history = await expectResponse(`/api/admin/sessions/${session.id}/history`, { cookie: admin });
+  assert.deepEqual(history.map(({ action, actorUsername }) => [action, actorUsername]),
+    [['publish', 'synthetic-cover'], ['assign', 'admin'], ['revoke', 'admin'], ['assign', 'admin']]);
   assert.deepEqual((await save(admin, { active: false, subjects: [], version: 1 })).data, { version: 2 });
   assert.equal((await expectResponse('/api/admin/setup', { cookie: admin })).coverageEligibility[0].active, false);
 });

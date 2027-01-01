@@ -81,7 +81,9 @@ export async function render(context) {
       try {
         const events = await api(`/api/admin/sessions/${item.id}/history`);
         content.replaceChildren(events.length ? h('ol', {}, events.map(event => h('li', {},
-          `${event.action === 'cancel' ? 'Cancelled' : 'Published'} · Version ${event.version} · ${event.actorUsername ?? 'Unknown account'} · `,
+          `${{ assign: 'Coverage assigned', revoke: 'Coverage revoked', cancel: 'Cancelled', publish: 'Published' }[event.action]}`,
+          event.substituteUsername ? ` · ${event.substituteUsername}` : '',
+          ` · Version ${event.version} · ${event.actorUsername ?? 'Unknown account'} · `,
           h('time', { datetime: event.createdAt }, new Date(event.createdAt).toLocaleString())))) :
           h('p', {}, 'No publication or cancellation recorded.'));
         loaded = true;
@@ -94,6 +96,29 @@ export async function render(context) {
     }
     disclosure.addEventListener('toggle', () => { if (disclosure.open) void load(); });
     return disclosure;
+  }
+
+  function classCoverage(item) {
+    const covered = item.coverTeacherId != null;
+    const name = setup.teachers.find(teacher => teacher.id === item.coverTeacherId)?.username;
+    const summary = covered ? `Substitute: ${name ?? 'Teacher'}` : 'Assign substitute';
+    if (item.coverageLocked || item.state === 'published' || item.state === 'cancelled') {
+      return covered ? h('p', { className: 'muted' }, summary) : null;
+    }
+    if (!covered && item.state !== 'awaiting_upload') return null;
+    const eligible = new Set((setup.coverageEligibility ?? []).filter(record => record.active &&
+      record.subjects.some(subject => subject.toLowerCase() === item.subject.toLowerCase())).map(record => record.teacherId));
+    const candidates = setup.teachers.filter(teacher => eligible.has(teacher.id) && teacher.id !== item.teacherId);
+    return h('details', {}, h('summary', {}, summary), !covered && !candidates.length
+      ? h('p', {}, 'No other teacher is approved for this subject.')
+      : formWith(covered ? 'Revoke coverage' : 'Assign coverage', covered
+        ? [label('Discard any saved substitute draft', input('confirm', { type: 'checkbox', required: true }))]
+        : [label('Eligible teacher', chooser('teacherId', optionList(candidates, teacher => teacher.username), 'Choose a teacher'))],
+      async data => {
+        await action(`/api/admin/sessions/${item.id}/coverage`, {
+          version: item.version, teacherId: covered ? null : Number(data.get('teacherId')),
+        }, 'PUT');
+      }, covered ? 'Coverage revoked.' : 'Coverage assigned.'));
   }
 
   function drawSessions() {
@@ -123,7 +148,7 @@ export async function render(context) {
           h('td', { className: 'session-date', role: 'cell' }, item.date),
           h('td', { className: 'session-period', role: 'cell' }, item.period),
           h('td', { className: 'session-state', role: 'cell' }, h('span', { className: 'badge', 'data-state': item.state }, states[item.state])),
-          h('td', { role: 'cell' }, classHistory(item), item.state === 'cancelled' ? null : h('details', {},
+          h('td', { role: 'cell' }, classHistory(item), classCoverage(item), item.state === 'cancelled' ? null : h('details', {},
             h('summary', {}, 'Cancel class'),
             formWith('Confirm cancellation', [label('Reason', input('reason', { required: true, maxlength: 500 }))], async data => {
               try {

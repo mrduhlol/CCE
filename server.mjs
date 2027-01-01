@@ -375,6 +375,13 @@ export function createApp({ database = ':memory:', seedDemo = true, seedStaffTea
         requireRole(user, 'admin');
         const history = path.match(/^\/api\/admin\/sessions\/(\d+)\/history$/);
         if (method === 'GET' && history) return json(res, attendance.adminSessionHistory(user, Number(history[1])));
+        const coverage = path.match(/^\/api\/admin\/sessions\/(\d+)\/coverage$/);
+        if (method === 'PUT' && coverage) {
+          const body = await readJson(req, 16 * 1024);
+          user = auth.current(req);
+          requireRole(user, 'admin');
+          return json(res, attendance.setCoverage(user, Number(coverage[1]), body));
+        }
         if (method === 'GET' && path === '/api/admin/setup') {
           return json(res, { sections: attendance.sections(), assignments: attendance.assignments(),
             teachers: auth.listAccounts('teacher'), cutoff: attendance.getCutoff(),

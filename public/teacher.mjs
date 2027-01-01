@@ -443,11 +443,14 @@ export async function render({ root, api, h, notify, signal, user }) {
     let checking = true;
     let manualReview = false;
     let pendingScan;
-    const locked = () => cancelled || cancelledConflict || saving;
+    const isSubstitute = session.coverTeacherId != null && session.coverTeacherId === user?.id;
+    const coveredByAnother = session.coverTeacherId != null && !isSubstitute &&
+      !session.history.some(entry => entry.action === 'publish');
+    const locked = () => cancelled || cancelledConflict || saving || (isSubstitute && hasPublication());
     const current = () => !signal?.aborted && fieldset.parentNode === view;
     const hasPublication = () => session.history.some(entry => entry.action === 'publish');
     const canAutoSave = () => localDraftBaseVersion === session.version && !stale && !manualReview && !hasPublication();
-    const cancelled = session.state === 'cancelled';
+    const cancelled = session.state === 'cancelled' || coveredByAnother;
     let cancelledConflict = false;
     const state = h('p', { className: 'badge' }, states[session.state]);
     const progress = h('p', { role: 'status' });
@@ -1152,7 +1155,7 @@ export async function render({ root, api, h, notify, signal, user }) {
       } finally {
         saving = false;
         if (!current()) return;
-        fieldset.disabled = cancelled || cancelledConflict;
+        fieldset.disabled = locked();
         back.disabled = false;
         updateProgress();
         if (stale) compare.focus();
@@ -1539,7 +1542,9 @@ export async function render({ root, api, h, notify, signal, user }) {
         h('div', { className: 'teacher-sync' }, saveStatus, retry), draft, publish));
     updateDetails();
     view.replaceChildren(back, h('div', { className: 'teacher-editor-heading' },
-      h('div', {}, heading, h('p', { className: 'muted' }, sessionCaption(session))), state), recovery, completion, fieldset);
+      h('div', {}, heading, h('p', { className: 'muted' }, sessionCaption(session)),
+        isSubstitute ? h('p', {}, 'Substitute register') : coveredByAnother ? h('p', {}, 'A substitute is marking this register.') : null),
+      state), recovery, completion, fieldset);
     view.addEventListener('keydown', keyboard);
     void recoverDraft();
     heading.focus();
